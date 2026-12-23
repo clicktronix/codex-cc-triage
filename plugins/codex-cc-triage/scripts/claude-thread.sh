@@ -333,6 +333,7 @@ cleanup() {
 }
 
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -397,9 +398,10 @@ acquire_lock() {
 }
 
 detect_target_ref() {
-  local current candidate
+  local current candidate remote_default
   current="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
-  for candidate in origin/main main origin/master master; do
+  remote_default="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
+  for candidate in ${remote_default:+"$remote_default"} origin/main main origin/master master; do
     if git rev-parse --verify -q "$candidate^{commit}" >/dev/null 2>&1; then
       if [ "$candidate" = "$current" ]; then
         printf '%s\n' "HEAD"
@@ -409,7 +411,7 @@ detect_target_ref() {
       return
     fi
   done
-  printf '%s\n' "HEAD"
+  die 2 "no default base found; pass a base commit, or HEAD to review only uncommitted changes"
 }
 
 live_thread() {
@@ -591,6 +593,8 @@ persist_failure() {
   local thread="$1"
   local mode="$2"
   local copied=0
+  # The ephemeral state directory is about to be deleted, so show its diagnostics.
+  if $ONESHOT; then cat "$STDERR_FILE" >&2; return; fi
   atomic_write "$STATE_DIR/$thread.mode" "$mode"
   atomic_write "$STATE_DIR/$thread.failed" "failed"
   rm -f \
@@ -728,7 +732,7 @@ run_claude() {
       target_ref="$stored_base"
     else
       target_ref="${target_ref:-${CODEX_CC_TRIAGE_TARGET_REF:-}}"
-      target_ref="${target_ref:-$(detect_target_ref)}"
+      [ -n "$target_ref" ] || target_ref="$(detect_target_ref)" || exit $?
       case "$target_ref" in
         -*) die 2 "target ref must not start with '-'" ;;
       esac
@@ -838,8 +842,8 @@ $prompt"
     || die 7 "failed to fingerprint repository after Claude"
   if [ "$before" != "$after" ]; then
     persist_failure "$thread" "$mode"
-    $ONESHOT && die 5 "Claude changed repository state during the ephemeral review"
-    die 5 "Claude changed repository state; inspect the worktree and $STATE_DIR/$thread.last-error.*"
+    $ONESHOT && die 5 "repository changed during the Claude call; the result was not accepted"
+    die 5 "repository changed during the Claude call; the result was not accepted; inspect the worktree and $STATE_DIR/$thread.last-error.*"
   fi
 
   if [ "$claude_rc" -ne 0 ]; then
@@ -1002,6 +1006,6 @@ case "$action" in
     run_claude "$mode" "$thread" "$prompt" ""
     ;;
   *)
-    die 2 "usage: claude-thread.sh name|dispatch|reply|new|status ..."
+    die 2 "usage: claude-thread.sh name|dispatch|reply|resolve|status|new ..."
     ;;
 esac

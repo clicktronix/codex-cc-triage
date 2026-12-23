@@ -1,5 +1,6 @@
 """Exercise the public advisory bridge without network or a model account."""
 import os
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -160,22 +161,69 @@ class AdvisoryRouting(unittest.TestCase):
         self.assertNotIn("dead", self.call("status").stdout)
         self.assertEqual(self.call("resolve").stdout.strip(), "live")
 
+    def test_default_base_follows_the_remote_default_branch(self):
+        self.git("branch", "-m", "trunk")
+        self.git("switch", "-qc", "feature")
+        (self.repo / "spec.md").write_text("Feature\n")
+        self.git("commit", "-qam", "feature")
+        missing = self.call("dispatch", "review", "unknown", prompt="review", rc=2)
+        self.assertIn("pass a base", missing.stderr)
+        self.assertFalse(self.prompt_log.exists())
+        self.git("update-ref", "refs/remotes/origin/trunk", "trunk")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.call("dispatch", "review", "known", prompt="review")
+        trunk = subprocess.check_output(["git", "rev-parse", "trunk"], cwd=self.repo, text=True)
+        self.assertEqual((self.state() / "known.base").read_text(), trunk)
+
+    def test_hangup_keeps_the_lease_until_claude_ends(self):
+        env = {**self.env, "FAKE_CLAUDE_SLEEP_SECONDS": "3"}
+        with subprocess.Popen(["bash", DRIVER, "dispatch", "ask", "live"], cwd=self.repo,
+                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as worker:
+            worker.stdin.write("Question")
+            worker.stdin.close()
+            for _ in range(200):
+                if self.prompt_log.exists():
+                    break
+                time.sleep(0.05)
+            worker.send_signal(signal.SIGHUP)
+            time.sleep(0.5)
+            self.assertIn("state=busy", self.call("status", "live").stdout)
+            self.assertEqual(worker.wait(timeout=15), 129)
+        self.assertFalse((self.state() / "live.active").exists())
+
+    def test_ephemeral_failure_shows_claude_stderr(self):
+        failed = self.call("dispatch", "ask", "ephemeral", "--oneshot", prompt="question",
+                           env={**self.env, "FAKE_CLAUDE_FAIL": "1"}, rc=3)
+        self.assertIn("fake Claude stderr", failed.stderr)
+
+    def test_a_changed_worktree_is_not_blamed_on_claude(self):
+        changed = self.call("dispatch", "ask", "topic", prompt="question", rc=5,
+                            env={**self.env, "FAKE_CLAUDE_MUTATE": "1", "FAKE_CLAUDE_PROJECT_DIR": str(self.repo)})
+        self.assertIn("repository changed during the Claude call", changed.stderr)
+        self.assertNotIn("Claude changed", changed.stderr)
+
+    def test_usage_lists_every_action(self):
+        usage = self.call("unknown", rc=2).stderr
+        for action in ("name", "dispatch", "reply", "resolve", "status", "new"):
+            self.assertIn(action, usage)
+
     def test_reply_does_not_recreate_a_concurrently_reset_thread(self):
         self.call("dispatch", "ask", "hello", prompt="first")
         shim = self.tmp / "bin"; shim.mkdir()
-        signal = self.tmp / "reading"
+        reading = self.tmp / "reading"
         cat = shim / "cat"
         cat.write_text('#!/bin/sh\nif [ "$#" -eq 0 ]; then : > "$READING"; fi\nexec /bin/cat "$@"\n')
         cat.chmod(0o755)
-        env = {**self.env, "PATH": str(shim) + ":" + self.env["PATH"], "READING": str(signal)}
+        env = {**self.env, "PATH": str(shim) + ":" + self.env["PATH"], "READING": str(reading)}
         with subprocess.Popen(["bash", DRIVER, "reply", "hello"], cwd=self.repo, env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True) as worker:
             for _ in range(200):
-                if signal.exists():
+                if reading.exists():
                     break
                 time.sleep(0.05)
-            self.assertTrue(signal.exists())
+            self.assertTrue(reading.exists())
             self.call("new", "hello")
             _, error = worker.communicate("follow up", timeout=20)
             self.assertEqual(worker.returncode, 6, error)

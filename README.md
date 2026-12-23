@@ -72,7 +72,6 @@ Another tool can drive a required review through `plugins/codex-cc-triage/script
 | `header <thread>` | The four scope lines that open the review request |
 | `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval |
 | `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round that produced no result; exits 10 with `ABORTED` |
-| `stop <thread> cap\|divergence <claim>` | Ends a pending round without approval; exits 10 |
 | `check <thread>` | The marker, while the approval covers the clean `HEAD`, on any branch |
 | `renew <thread> --by <who> [--rounds 1..cap]` | Once the cap is used up and no approval covers `HEAD`, allows that many more rounds on the same thread, the whole cap by default: `RENEWED thread=<thread> attempts=<used>/<cap> authorized_by=<who>` |
 | `mode <thread>` | `required` or `advisory` |

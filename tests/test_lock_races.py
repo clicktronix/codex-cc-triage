@@ -114,7 +114,7 @@ class LockRaces(unittest.TestCase):
         state = self.tmp / "state"
         state.mkdir()
         self.env["CODEX_CC_TRIAGE_STATE_DIR"] = str(state)
-        argv = ["bash", str(SCRIPTS / "review-state.sh"), "advisory-check", "t"]
+        argv = ["bash", str(SCRIPTS / "review-state.sh"), "reset", "t"]
         self.assert_reclaim_respects_a_new_generation(argv, state / "t.review-lock")
 
     def test_migration_lock_reclaim_rechecks_the_owner_before_moving(self):
@@ -154,7 +154,7 @@ class LockRaces(unittest.TestCase):
     def test_losing_a_fresh_review_lock_waits(self):
         state = self.tmp / "state"; state.mkdir()
         self.env["CODEX_CC_TRIAGE_STATE_DIR"] = str(state)
-        self.assert_lost_lock_waits(["bash", str(SCRIPTS / "review-state.sh"), "advisory-check", "t"],
+        self.assert_lost_lock_waits(["bash", str(SCRIPTS / "review-state.sh"), "reset", "t"],
                                     state / "t.review-lock")
 
     def test_losing_a_fresh_thread_lock_reports_a_busy_thread(self):

@@ -23,8 +23,8 @@ bash "<plugin-root>/scripts/claude-thread.sh" name "<ask|plan|review>" "<task-la
 
 - `status` lists task thread, mode, pinned review-base commit, completed rounds, health state, and
   Claude session ID. For a required lifecycle it also reports the authoritative `required`,
-  `gate_eligible`, `verdict` and `reason` fields, including `PENDING`, `STALE`,
-  `CAP_REACHED`, and `DIVERGED`. It also shows retained archive count, bytes and location,
+  `gate_eligible`, `verdict` and `reason` fields, including `PENDING`, `STALE` and
+  `CAP_REACHED`. It also shows retained archive count, bytes and location,
   including a named thread whose live state was reset. Use `review-state.sh check` for approval.
 - `resolve` selects a requested or sole eligible thread, including a renewed required contract. Explicit names can refer to a linked worktree. Ask for a choice on ambiguity.
 - `name` normalizes a branch or task label into the exact ASCII thread name accepted by the driver.
@@ -55,12 +55,12 @@ fresh session silently when that state needs recovery.
 
 For `INVALID_CLAIM_STATE`, inspect the claim, loop, log and saved result; a malformed
 claim does not necessarily invalidate the round count. Restore an intact matching snapshot
-if available; never invent state fields or approval. If restoration is impossible, or
-the user has settled a `DIVERGED` review, archive/reset the owned idle thread with
+if available; never invent state fields or approval. If restoration is impossible,
+archive/reset the owned idle thread with
 `new`. Carry findings and the confirmed remaining rounds into the next lifecycle, counting
 completed or unresolved claims as used. If no rounds remain or the count is unknown,
 report once and continue safe work; more rounds need the user's authorization, reusing a
-decision already given. Corruption or divergence itself adds no rounds.
+decision already given. Corruption itself adds no rounds.
 
 If the candidate has moved since `CLAIM_INCOMPLETE`, reset the thread with `new`: that claim was
 never dispatched, so count only the earlier rounds as used.

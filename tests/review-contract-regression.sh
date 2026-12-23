@@ -239,17 +239,16 @@ if printf '%s\n' "$begin_output" | grep -q 'attempt=1/1'; then
 else
   bad "an aborted dispatch exhausted cap 1"
 fi
-reviewctl stop review-run-1 divergence "$CLAIM" >/dev/null 2>&1; rc=$?
-blocked="$(reviewctl begin review-run-1 --base "$BASE" --spec docs/spec.md --cap 1 2>&1)"; blocked_rc=$?
-status_output="$(CODEX_CC_TRIAGE_PROJECT_DIR="$REPO" CODEX_CC_TRIAGE_STATE_DIR="$STATE" \
-  bash "$DRIVER" status review-run-1 2>&1)"; status_rc=$?
-if [ "$rc" -eq 10 ] && [ "$blocked_rc" -eq 10 ] \
-    && printf '%s' "$blocked" | grep -q DIVERGED \
-    && [ "$status_rc" -eq 0 ] && printf '%s' "$status_output" | grep -q 'required=DIVERGED'; then
-  ok "divergence is a terminal hard stop"
-else
-  bad "terminal divergence was restartable"
-fi
+for removed in "stop review-run-1 divergence $CLAIM" "stop review-run-1 cap $CLAIM" \
+    "record review-run-1 background $CLAIM" "record review-run-1 foreground" "advisory-check review-run-1"; do
+  # shellcheck disable=SC2086 -- the fixture intentionally expands one argument vector.
+  reviewctl $removed >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 2 ] && grep -qxF status=PENDING "$STATE/review-run-1.review-state"; then
+    ok "'${removed%% *}' without its one supported form is a usage error"
+  else
+    bad "unsupported call was accepted: $removed (rc=$rc)"
+  fi
+done
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1
@@ -266,25 +265,6 @@ if begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1; then
   ok "explicit reset starts a fresh required lifecycle"
 else
   bad "explicit reset did not clear terminal required state"
-fi
-reviewctl advisory-check review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "advisory review cannot reuse a required thread" \
-  || bad "advisory review reused required state"
-reset_review
-reviewctl advisory-check review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 0 ] && ok "advisory review is separate from required state" \
-  || bad "advisory review remained reserved after reset"
-
-reset_review
-begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 2
-dispatch APPROVE "$(required_prompt)"
-reviewctl record review-run-1 background "$CLAIM" >/dev/null 2>&1; rc=$?
-reviewctl check review-run-1 >/dev/null 2>&1; check_rc=$?
-if [ "$rc" -eq 0 ] && [ "$check_rc" -eq 10 ] \
-    && grep -qxF status=BACKGROUND_SINGLE_PASS "$STATE/review-run-1.review-state"; then
-  ok "background approval never satisfies the required gate"
-else
-  bad "background approval became gate-eligible"
 fi
 
 echo "== granular stale reasons =="
@@ -455,18 +435,6 @@ reviewctl check review-run-1 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 10 ] && ok "cap has no approval side effect" || bad "cap created approval"
 reviewctl begin review-run-1 --base "$BASE" --spec docs/spec.md --cap 1 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 10 ] && ok "cap is terminal until explicit thread reset" || bad "cap was silently restarted"
-
-reset_review
-begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
-dispatch APPROVE "$(required_prompt)"
-reviewctl stop review-run-1 divergence "$CLAIM" >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] || bad "divergence stop did not hard-stop"
-record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "record cannot overwrite a terminal divergence" || bad "record overwrote divergence"
-reviewctl begin review-run-1 --base "$BASE" --spec docs/spec.md --cap 5 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "divergence is terminal until explicit thread reset" || bad "divergence was silently restarted"
-reviewctl check review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "terminal divergence cannot produce approval" || bad "divergence produced approval"
 
 echo "== review-state operations are serialized =="
 reset_review

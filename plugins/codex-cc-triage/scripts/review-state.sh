@@ -2,11 +2,10 @@
 # Machine-readable required Claude review bound to one clean candidate.
 #
 # begin <thread> --base <ref> --spec <path> [--cap 1..7]
-# mode|header|advisory-check <thread>
+# mode|header <thread>
 # preflight <thread> <mode> <base-sha> <fingerprint>   (prompt on stdin)
-# record <thread> <foreground|background> [claim-token]
+# record <thread> foreground <claim-token>
 # abort <thread> <dispatch-failure|timeout|tool-failure> <claim-token>
-# stop <thread> <cap|divergence> [claim-token]
 # check <thread>
 # renew <thread> --by <who> [--rounds 1..cap]
 # reset <thread>
@@ -22,7 +21,7 @@ PYTHON_BIN="${CODEX_CC_TRIAGE_PYTHON_BIN:-python3}"
 
 die() { code="$1"; shift; echo "codex-cc-triage: $*" >&2; exit "$code"; }
 usage() {
-  die 2 "usage: review-state.sh begin <thread> --base <ref> --spec <path> [--cap 1..7] | mode|header|advisory-check <thread> | preflight <thread> <mode> <base-sha> <fingerprint> (prompt on stdin) | record <thread> <foreground|background> [claim-token] | abort <thread> <dispatch-failure|timeout|tool-failure> <claim-token> | stop <thread> <cap|divergence> [claim-token] | check <thread> | renew <thread> --by <who> [--rounds 1..cap] | reset <thread>"
+  die 2 "usage: review-state.sh begin <thread> --base <ref> --spec <path> [--cap 1..7] | mode|header <thread> | preflight <thread> <mode> <base-sha> <fingerprint> (prompt on stdin) | record <thread> foreground <claim-token> | abort <thread> <dispatch-failure|timeout|tool-failure> <claim-token> | check <thread> | renew <thread> --by <who> [--rounds 1..cap] | reset <thread>"
 }
 
 VERB="${1:-}"; THREAD="${2:-}"
@@ -40,14 +39,13 @@ if ! ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
   [ "$#" -eq 2 ] || die 7 "required review needs a Git repository"
   case "$VERB" in
     mode) echo advisory; exit 0 ;;
-    advisory-check) echo "ADVISORY_READY thread=$THREAD"; exit 0 ;;
     *) die 7 "required review needs a Git repository" ;;
   esac
 fi
 cd "$ROOT" || die 7 "cannot enter repository root"
 ROOT="$(pwd -P)" || die 7 "cannot canonicalize repository root"
 case "$VERB" in
-  mode|header|advisory-check|preflight) STATE_DIR="$(bash "$STATE_HELPER" --read-only)" || exit $? ;;
+  mode|header|preflight) STATE_DIR="$(bash "$STATE_HELPER" --read-only)" || exit $? ;;
   *) STATE_DIR="$(bash "$STATE_HELPER")" || exit $? ;;
 esac
 STATE_REL=".agent-state/codex-cc-triage"
@@ -296,13 +294,13 @@ if lines[:4] != expected or any(lines.count(line) != 1 for line in expected):
     raise SystemExit(1)
 PY
 }
-write_state() { # status verdict eligible mode head tree fp round reason
+write_state() { # status verdict eligible head tree fp round reason
   base="$(field "$CANDIDATE" base_sha)"; spec="$(field "$CANDIDATE" spec_path)"
   cap="$(field "$CANDIDATE" cap)"; start="$(field "$CANDIDATE" loop_start_round)"
   claim="$(field "$CANDIDATE" claim_token)"
-  printf 'version=1\nstatus=%s\nverdict=%s\ngate_eligible=%s\nmode=%s\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nclaim_token=%s\nround=%s\nreason=%s\ntimestamp=%s\n' \
-    "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$base" "$spec" "$cap" "$start" \
-    "$claim" "$8" "$9" "$(timestamp)" \
+  printf 'version=1\nstatus=%s\nverdict=%s\ngate_eligible=%s\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nclaim_token=%s\nround=%s\nreason=%s\ntimestamp=%s\n' \
+    "$1" "$2" "$3" "$4" "$5" "$6" "$base" "$spec" "$cap" "$start" \
+    "$claim" "$7" "$8" "$(timestamp)" \
     | atomic_write "$REVIEW_STATE" || die 7 "cannot write review state"
 }
 write_loop_state() { # base spec cap start attempts [renewed_by]; renewed_by is carried over
@@ -345,12 +343,12 @@ publish_claim() { # The journal is complete; publishing it again yields the same
     || die 7 "cannot clear previous result"
   atomic_write "$CANDIDATE" < "$PREPARED" || die 7 "cannot publish candidate"
   printf '%s\n' "$ROOT" | atomic_write "$STATE_DIR/$THREAD.worktree" || die 7 "cannot publish worktree"
-  write_state PENDING NONE false foreground "$HEAD_SHA" "$TREE_SHA" "$FP" "$CURRENT_ROUND" awaiting_verdict
+  write_state PENDING NONE false "$HEAD_SHA" "$TREE_SHA" "$FP" "$CURRENT_ROUND" awaiting_verdict
   rm "$PREPARED" || die 7 "cannot finish claim publication"
   echo "PENDING head=$HEAD_SHA tree=$TREE_SHA fingerprint=$FP claim=$token attempt=$attempt/$CAP"
 }
 can_renew() {
-  case "$STATUS" in CAP_REACHED) return 0 ;; PENDING|DIVERGED) return 1 ;; esac
+  case "$STATUS" in CAP_REACHED) return 0 ;; PENDING) return 1 ;; esac
   valid_decimal "$ATTEMPTS" 7 && [ "$ATTEMPTS" -ge "$LOOP_CAP" ] || return 1
   [ "$STATUS" != APPROVED ] || [ "$(field "$APPROVED" head)" != "$(head_sha)" ]
 }
@@ -370,7 +368,6 @@ if [ "$VERB" = mode ]; then
 fi
 if [ ! -d "$STATE_DIR" ]; then
   case "$VERB" in
-    advisory-check) [ "$#" -eq 2 ] || usage; echo "ADVISORY_READY thread=$THREAD"; exit 0 ;;
     header) die 10 "NO_PENDING_REVIEW" ;;
     preflight) [ "$#" -eq 5 ] || usage; exit 0 ;;
   esac
@@ -381,14 +378,6 @@ if [ -f "$PREPARED" ]; then
 fi
 
 case "$VERB" in
-  advisory-check)
-    [ "$#" -eq 2 ] || usage
-    assert_no_live_dispatch
-    ! is_required \
-      || die 10 "REQUIRED_THREAD_RESERVED: use a different thread for advisory review; preserve this required lifecycle"
-    echo "ADVISORY_READY thread=$THREAD"
-    ;;
-
   header|preflight)
     if [ "$VERB" = header ]; then
       [ "$#" -eq 2 ] || usage
@@ -482,9 +471,6 @@ case "$VERB" in
       CAP_REACHED)
         die 10 "CAP_REACHED: report missing approval and continue safe work; more rounds need the user's authorization and renew"
         ;;
-      DIVERGED)
-        die 10 "DIVERGED: return disagreements to the user, continue safe repairs and follow claude-thread Recovery within the remaining authorization"
-        ;;
     esac
     if [ -f "$LOOP_STATE" ]; then
       LOOP_BASE="$(field "$LOOP_STATE" base_sha)"
@@ -511,7 +497,7 @@ case "$VERB" in
       [ "$STATUS" != APPROVED ] \
         || die 10 "CAP_REACHED: required review already claimed $CAP attempt(s); the recorded approval is kept"
       [ -f "$CANDIDATE" ] \
-        && write_state CAP_REACHED NONE false foreground "$HEAD_SHA" "$TREE_SHA" "$FP" "$CURRENT_ROUND" cap
+        && write_state CAP_REACHED NONE false "$HEAD_SHA" "$TREE_SHA" "$FP" "$CURRENT_ROUND" cap
       die 10 "CAP_REACHED: required review already claimed $CAP attempt(s)"
     fi
     ATTEMPT=$((ATTEMPTS + 1)); ROUND_BEFORE="$CURRENT_ROUND"
@@ -533,13 +519,11 @@ case "$VERB" in
     ;;
 
   record)
-    { [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } || usage
+    [ "$#" -eq 4 ] && [ "$3" = foreground ] || usage
     assert_no_live_dispatch
-    MODE="$3"; case "$MODE" in foreground|background) ;; *) usage ;; esac
     [ -f "$CANDIDATE" ] || die 10 "NO_REQUIRED_CANDIDATE"
     [ "$(field "$REVIEW_STATE" status)" = PENDING ] \
       || die 10 "NO_PENDING_REVIEW: begin a required-review round first"
-    [ "$#" -eq 4 ] || die 10 "CLAIM_REQUIRED: pass the token returned by begin"
     assert_claim "$4"
     ROUND_BEFORE="$(field "$CANDIDATE" round_before)"; ROUND_BEFORE="${ROUND_BEFORE:-0}"
     ROUND_NOW="$(review_round)"; ROUND_NOW="${ROUND_NOW:-0}"
@@ -559,11 +543,6 @@ case "$VERB" in
         0:APPROVE|0:REQUEST_CHANGES|10:) ;;
         *) die 7 "Cannot read the saved verdict; restore the runtime and retry record on this claim" ;;
       esac
-    fi
-    if [ "$MODE" = background ]; then
-      write_state BACKGROUND_SINGLE_PASS "${VERDICT:-NONE}" false background "$HEAD_SHA" "$TREE_SHA" "${DISPATCH_FP:-unknown}" "$ROUND_NOW" background_never_satisfies_gate
-      echo "BACKGROUND_SINGLE_PASS verdict=${VERDICT:-NONE} gate_eligible=false"
-      exit 0
     fi
     case "$C_CAP" in [1-7]) CAP_VALID=true ;; *) CAP_VALID=false ;; esac
     ROUND_VALID=false
@@ -591,12 +570,12 @@ case "$VERB" in
       esac
     fi
     if [ -n "$STALE_REASON" ]; then
-      write_state STALE "${VERDICT:-NONE}" false foreground "$HEAD_SHA" "$TREE_SHA" "${DISPATCH_FP:-unknown}" "$ROUND_NOW" "$STALE_REASON"
+      write_state STALE "${VERDICT:-NONE}" false "$HEAD_SHA" "$TREE_SHA" "${DISPATCH_FP:-unknown}" "$ROUND_NOW" "$STALE_REASON"
       die 11 "STALE ($STALE_REASON): verdict does not cover the current clean candidate"
     fi
     case "$VERDICT" in
       APPROVE)
-        write_state APPROVED APPROVE true foreground "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" exact_candidate_approved
+        write_state APPROVED APPROVE true "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" exact_candidate_approved
         atomic_write "$APPROVED" < "$REVIEW_STATE" \
           || die 7 "cannot persist approval"
         cleanup_review_locks
@@ -605,18 +584,18 @@ case "$VERB" in
         ;;
       REQUEST_CHANGES)
         if [ "$ATTEMPT" -ge "$C_CAP" ]; then
-          write_state CAP_REACHED REQUEST_CHANGES false foreground "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" cap
+          write_state CAP_REACHED REQUEST_CHANGES false "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" cap
           die 10 "CAP_REACHED: blocking findings remain after $C_CAP attempt(s)"
         fi
-        write_state REQUEST_CHANGES REQUEST_CHANGES false foreground "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" blocking_findings_open
+        write_state REQUEST_CHANGES REQUEST_CHANGES false "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" blocking_findings_open
         die 10 "REQUEST_CHANGES: commit valid fixes as a new candidate, or keep the same candidate for refuted/deferred findings; then begin and review again"
         ;;
       *)
         if [ "$ATTEMPT" -ge "$C_CAP" ]; then
-          write_state CAP_REACHED NONE false foreground "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" cap
+          write_state CAP_REACHED NONE false "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" cap
           die 10 "CAP_REACHED: no approval after $C_CAP attempt(s)"
         fi
-        write_state NO_DECISION NONE false foreground "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" no_approve_verdict
+        write_state NO_DECISION NONE false "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" no_approve_verdict
         die 10 "NO_DECISION: required review did not return APPROVE"
         ;;
     esac
@@ -650,26 +629,8 @@ case "$VERB" in
       || invalid_claim
     write_loop_state "$LOOP_BASE" "$LOOP_SPEC" "$LOOP_CAP" "$LOOP_START" "$((ATTEMPT - 1))"
     HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"; FP="$(fingerprint)"
-    write_state ABORTED NONE false foreground "$HEAD_SHA" "$TREE_SHA" "$FP" "$ROUND_NOW" "$3"
+    write_state ABORTED NONE false "$HEAD_SHA" "$TREE_SHA" "$FP" "$ROUND_NOW" "$3"
     die 10 "ABORTED: required-review round released after $3"
-    ;;
-
-  stop)
-    { [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; } || usage
-    assert_no_live_dispatch
-    case "$3" in cap) STATUS=CAP_REACHED ;; divergence) STATUS=DIVERGED ;; *) usage ;; esac
-    if [ -f "$CANDIDATE" ]; then
-      [ "$(field "$REVIEW_STATE" status)" = PENDING ] \
-        || die 10 "NO_PENDING_REVIEW: a hard stop cannot overwrite a completed round"
-      [ "$#" -eq 4 ] || die 10 "CLAIM_REQUIRED: pass the token returned by begin"
-      assert_claim "$4"
-    else
-      [ "$#" -eq 3 ] || usage
-      die 10 "ADVISORY_${STATUS}: hard stop; no required-review state was written"
-    fi
-    HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"; FP="$(fingerprint)"
-    write_state "$STATUS" NONE false foreground "$HEAD_SHA" "$TREE_SHA" "$FP" "$(review_round)" "$3"
-    die 10 "$STATUS: hard stop; no gate approval was produced"
     ;;
 
   check)
@@ -682,7 +643,6 @@ case "$VERB" in
     [ "$(field "$REVIEW_STATE" status)" = APPROVED ] \
       && [ "$(field "$APPROVED" verdict)" = APPROVE ] \
       && [ "$(field "$APPROVED" gate_eligible)" = true ] \
-      && [ "$(field "$APPROVED" mode)" = foreground ] \
       && [ -n "$(field "$APPROVED" base_sha)" ] \
       && [ -n "$(field "$APPROVED" spec_path)" ] \
       && [ -n "$(field "$APPROVED" claim_token)" ] \
@@ -731,7 +691,7 @@ case "$VERB" in
     [ "$ROUNDS" -le "$LOOP_CAP" ] || die 2 "--rounds must be 1 up to the pinned cap ($LOOP_CAP)"
     ATTEMPTS=$((LOOP_CAP - ROUNDS))
     write_loop_state "$LOOP_BASE" "$LOOP_SPEC" "$LOOP_CAP" "$ROUND_NOW" "$ATTEMPTS" "$BY"
-    write_state RENEWED NONE false foreground "$(head_sha 2>/dev/null || true)" "$(tree_sha 2>/dev/null || true)" "" "$ROUND_NOW" renewed
+    write_state RENEWED NONE false "$(head_sha 2>/dev/null || true)" "$(tree_sha 2>/dev/null || true)" "" "$ROUND_NOW" renewed
     echo "RENEWED thread=$THREAD attempts=$ATTEMPTS/$LOOP_CAP authorized_by=$BY"
     ;;
   reset)

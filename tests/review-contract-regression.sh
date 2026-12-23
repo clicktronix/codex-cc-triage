@@ -305,9 +305,9 @@ CODEX_CC_TRIAGE_PROJECT_DIR="$REPO" CODEX_CC_TRIAGE_STATE_DIR="$STATE" \
   CODEX_CC_TRIAGE_PYTHON_BIN=/bin/false \
   bash "$REVIEW_STATE" record review-run-1 foreground "$CLAIM" >/dev/null 2>&1; rc=$?
 if [ "$rc" -eq 7 ] && grep -qxF status=PENDING "$STATE/review-run-1.review-state" && record_required review-run-1 >/dev/null; then
-  ok "unavailable fingerprint preserves the result for record after repair"
+  ok "unavailable Python preserves the result for record after repair"
 else
-  bad "unavailable fingerprint lost the result"
+  bad "unavailable Python lost the result"
 fi
 
 reset_review
@@ -330,16 +330,6 @@ record_required review-run-1 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 11 ] && reason_is tree_moved \
   && ok "tree mismatch has a distinct stale reason" \
   || bad "tree mismatch stale reason"
-
-reset_review
-begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
-dispatch APPROVE "$(required_prompt)"
-sed -i.bak 's/^fingerprint=.*/fingerprint=0000000000000000000000000000000000000000000000000000000000000000/' "$STATE/review-run-1.candidate"
-rm -f "$STATE/review-run-1.candidate.bak"
-record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && reason_is content_fingerprint_changed \
-  && ok "content fingerprint mismatch has a distinct stale reason" \
-  || bad "content fingerprint stale reason"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5

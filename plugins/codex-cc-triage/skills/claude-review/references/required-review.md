@@ -31,7 +31,7 @@ If there is no completed result to record:
 - Dispatch still running (`claude-thread.sh status "<thread>"` shows `state=busy`): wait for that process to exit, then record.
 - Response stopped by the dollar cap: dispatch the same request again on this claim; it continues the session. If the cap stops it again, record the incomplete round.
 - Dispatch failure without a completed result: run `review-state.sh abort "<thread>" dispatch-failure "<claim>"` (other reasons are `timeout` and `tool-failure`); it returns the round. If it reports `ROUND_COMPLETED`, record the result instead.
-- Dispatch refused before Claude starts (exit 10, 11 or 14): the claim stays pending. Correct the request and dispatch again.
+- Dispatch refused before Claude starts: the claim stays pending. On exit 10 or 14 correct the request and dispatch again. On exit 11 restore the claimed checkout and base, or abort the claim and begin again.
 - Lost claim: read it from the state directory, see [thread recovery](../../claude-thread/SKILL.md#recovery).
 
 Use `review-state.sh check "<thread>"` on the approved candidate. Its final line is the evidence for the owning workflow:

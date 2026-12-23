@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual driver/gate routes with a fake Claude CLI; no model calls."""
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -175,17 +176,16 @@ class ProductIntegrity(unittest.TestCase):
         self.assertTrue(results[0][1].startswith('RENEWED '))
         self.assertIn('RENEW_REFUSED', results[1][2])
 
-    def snapshot_fingerprint(self):
-        p = self.cmd(['python3', SCRIPTS/'repo_snapshot.py', 'fingerprint', '--root', self.repo,
-                      '--state-rel', '.agent-state/codex-cc-triage'])
-        self.assertEqual(p.returncode, 0, p.stderr)
-        return p.stdout.strip()
+    def fingerprint_0_7_1(self):
+        """0.7.1 hashed the branch name too; a clean worktree adds only empty diffs."""
+        text = f'head\0{self.head}\0branch\0refs/heads/main\0staged\0\0unstaged\0\0'
+        return hashlib.sha256(text.encode()).hexdigest()
 
     def write_0_7_1_thread(self, attempts, status, rounds):
         """The files 0.7.1 writes for one required thread; it never wrote .worktree."""
         self.sd.mkdir(parents=True)
         tree = self.git('rev-parse', 'HEAD^{tree}').stdout.strip()
-        fp = self.snapshot_fingerprint(); token = 'a' * 40
+        fp = self.fingerprint_0_7_1(); token = 'a' * 40
         (self.sd/'review.review-loop').write_text(
             f'version=1\nbase_sha={self.base}\nspec_path=spec.md\ncap=5\nstart_round=0\nattempts={attempts}\n'
             'timestamp=2026-11-01T00:00:00Z\n')
@@ -215,11 +215,32 @@ class ProductIntegrity(unittest.TestCase):
         self.assertEqual(self.launch_and_record(token, 'APPROVE').returncode, 0)
         self.assertIn('--resume', (self.root/'args').read_text().splitlines())
 
-    def test_a_pending_claim_written_by_0_7_1_dispatches_and_records(self):
+    def test_a_round_dispatched_by_0_7_1_is_recorded(self):
         token = self.write_0_7_1_thread(1, 'PENDING', 0)
-        recorded = self.launch_and_record(token, 'APPROVE')
+        header = self.gate('header', 'review').stdout
+        for suffix, text in (('last-prompt', header + 'Review.'), ('last-result', 'APPROVE'),
+                             ('last-fingerprint', self.fingerprint_0_7_1()), ('last-base', self.base),
+                             ('log', '\n## 2026-11-01T00:00:00Z mode=review\n')):
+            (self.sd/f'review.{suffix}').write_text(text + '\n')
+        recorded = self.gate('record', 'review', 'foreground', token)
         self.assertEqual(recorded.returncode, 0, recorded.stderr)
         self.assertTrue(recorded.stdout.rstrip().endswith('spec_path=spec.md'))
+
+    def test_an_undispatched_0_7_1_claim_is_aborted_and_begun_again(self):
+        token = self.write_0_7_1_thread(1, 'PENDING', 0)
+        self.prompt = self.gate('header', 'review').stdout + 'Review the candidate.\n'
+        refused = self.dispatch()
+        self.assertEqual(refused.returncode, 11, refused.stderr)
+        self.assertIn('abort the claim and begin again', refused.stderr)
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'dispatch-failure', token).stderr)
+        begun = self.gate('begin', 'review', '--base', self.base, '--spec', 'spec.md')
+        self.assertIn('attempt=1/5', begun.stdout, begun.stderr)
+
+    def test_a_0_7_1_thread_at_its_cap_holds_the_contract(self):
+        self.write_0_7_1_thread(5, 'CAP_REACHED', 5)
+        second = self.gate('begin', 'second', '--base', self.base, '--spec', 'spec.md')
+        self.assertEqual(second.returncode, 10, second.stdout)
+        self.assertIn('CONTRACT_EXISTS: thread review', second.stderr)
 
     def test_state_files_keep_the_0_7_1_format(self):
         self.assertEqual(self.launch_and_record(self.claim(), 'APPROVE').returncode, 0)
@@ -399,9 +420,11 @@ class ProductIntegrity(unittest.TestCase):
         self.assertEqual(again.returncode, 10, again.stdout)
         self.assertIn('CAP_REACHED', again.stderr)
         self.assertEqual(self.gate('check', 'review').stdout, marker)
+        (self.repo/'scratch.txt').write_text('untracked\n')
         covered = self.gate('renew', 'review', '--by', 'user')
         self.assertEqual(covered.returncode, 10, covered.stdout)
         self.assertIn('RENEW_REFUSED', covered.stderr)
+        (self.repo/'scratch.txt').unlink()
         self.assertEqual(self.gate('check', 'review').stdout, marker)
         (self.repo/'subject.py').write_text('VALUE = 1\n# note\n'); self.git('commit', '-qam', 'outdate the approval')
         self.assertIn('CAP_REACHED', self.gate('begin', 'review', '--base', self.base, '--spec', 'spec.md').stderr)
@@ -433,10 +456,21 @@ class ProductIntegrity(unittest.TestCase):
             self.assertIn('CONTRACT_EXISTS: thread first', second.stderr)
             self.assertEqual(self.gate('mode', 'second').stdout, 'advisory\n')
         self.assertEqual(self.gate('begin', 'other-spec', *begin, 'spec.md').returncode, 0)
-        parallel = self.root/'parallel'
-        self.git('worktree', 'add', '-qb', 'parallel', str(parallel))
-        self.env['CODEX_CC_TRIAGE_PROJECT_DIR'] = str(parallel)
-        self.assertEqual(self.gate('begin', 'second', *begin, 'docs/plan.md').returncode, 0)
+
+    def test_a_sibling_branch_reviews_the_same_contract_on_its_own_thread(self):
+        self.approve()
+        marker = self.gate('check', 'review').stdout
+        self.git('switch', '-qc', 'feat-b', self.base)
+        (self.repo/'subject.py').write_text('VALUE = 3\n'); self.git('commit', '-qam', 'sibling')
+        begin = ('begin', 'sibling', '--base', self.base, '--spec', 'spec.md')
+        sibling = self.gate(*begin)
+        self.assertEqual(sibling.returncode, 0, sibling.stderr)
+        self.git('switch', '-q', 'main')
+        self.assertEqual(self.gate('check', 'review').stdout, marker)
+        (self.repo/'subject.py').write_text('VALUE = 4\n'); self.git('commit', '-qam', 'follow up')
+        renamed = self.gate('begin', 'renamed', *begin[2:])
+        self.assertEqual(renamed.returncode, 10, renamed.stdout)
+        self.assertIn('CONTRACT_EXISTS: thread review', renamed.stderr)
 
     def test_concurrent_threads_never_both_hold_one_contract(self):
         begin = ('--base', self.base, '--spec', 'spec.md')

@@ -316,16 +316,17 @@ write_loop_state() { # base spec cap start attempts [renewed_by]; renewed_by is 
 invalid_claim() { die 10 "INVALID_CLAIM_STATE: inspect saved state; follow claude-thread Recovery before resetting"; }
 # The spec path as Git tracks it, or nothing: docs/./plan.md and docs/plan.md are one spec.
 tracked_spec() { git --literal-pathspecs ls-files -z --error-unmatch -- "$1" 2>/dev/null | tr -d '\0'; }
-refuse_second_contract() { # The cap belongs to base, spec and worktree, not to a thread name.
-  local kind path name owner
+refuse_second_contract() { # The cap belongs to one line of commits on a base and spec, not to a thread name.
+  local kind path name head
   # A claim writes its loop before it removes its journal, so scanning journals first misses neither.
   for kind in claim-prep review-loop; do
     for path in "$STATE_DIR"/*."$kind"; do
       name="${path##*/}"; name="${name%.*}"
       [ "$name" != "$THREAD" ] && [ -f "$path" ] && [ ! -L "$path" ] || continue
-      owner="$(field "$path" worktree)"; [ -n "$owner" ] || owner="$(cat "$STATE_DIR/$name.worktree" 2>/dev/null)"
-      [ "$owner" = "$ROOT" ] && [ "$(field "$path" base_sha)" = "$BASE_SHA" ] \
-        && [ "$(tracked_spec "$(field "$path" spec_path)")" = "$SPEC_PATH" ] || continue
+      head="$(field "$path" head)"; [ -n "$head" ] || head="$(field "$STATE_DIR/$name.candidate" head)"
+      [ "$(field "$path" base_sha)" = "$BASE_SHA" ] \
+        && [ "$(tracked_spec "$(field "$path" spec_path)")" = "$SPEC_PATH" ] \
+        && git merge-base --is-ancestor "$head" "$HEAD_SHA" 2>/dev/null || continue
       rm -f "$PREPARED"
       die 10 "CONTRACT_EXISTS: thread $name already reviews this base and spec; continue or renew it there"
     done
@@ -348,38 +349,10 @@ publish_claim() { # The journal is complete; publishing it again yields the same
   rm "$PREPARED" || die 7 "cannot finish claim publication"
   echo "PENDING head=$HEAD_SHA tree=$TREE_SHA fingerprint=$FP claim=$token attempt=$attempt/$CAP"
 }
-assert_approval_current() { # The recorded approval covers the current clean candidate, or die.
-  [ -f "$CANDIDATE" ] && [ -f "$REVIEW_STATE" ] && [ -f "$APPROVED" ] \
-    || die 10 "NO_APPROVAL"
-  cmp -s "$REVIEW_STATE" "$APPROVED" \
-    || die 10 "NO_APPROVAL: incomplete approval publication"
-  [ "$(field "$REVIEW_STATE" status)" = APPROVED ] \
-    && [ "$(field "$APPROVED" verdict)" = APPROVE ] \
-    && [ "$(field "$APPROVED" gate_eligible)" = true ] \
-    && [ "$(field "$APPROVED" mode)" = foreground ] \
-    && [ -n "$(field "$APPROVED" base_sha)" ] \
-    && [ -n "$(field "$APPROVED" spec_path)" ] \
-    && [ -n "$(field "$APPROVED" claim_token)" ] \
-    && [ "$(field "$APPROVED" claim_token)" = "$(field "$CANDIDATE" claim_token)" ] \
-    && [ "$(field "$APPROVED" head)" = "$(field "$CANDIDATE" head)" ] \
-    && [ "$(field "$APPROVED" tree)" = "$(field "$CANDIDATE" tree)" ] \
-    && [ "$(field "$APPROVED" fingerprint)" = "$(field "$CANDIDATE" fingerprint)" ] \
-    && [ "$(field "$APPROVED" base_sha)" = "$(field "$CANDIDATE" base_sha)" ] \
-    && [ "$(field "$APPROVED" spec_path)" = "$(field "$CANDIDATE" spec_path)" ] \
-    || die 10 "NO_APPROVAL"
-  [ "$(review_round)" = "$(field "$APPROVED" round)" ] \
-    && [ "$(cat "$STATE_DIR/$THREAD.last-base" 2>/dev/null)" = "$(field "$APPROVED" base_sha)" ] \
-    || die 10 "NO_APPROVAL: newer dispatch or missing actual base"
-  clean_candidate || die 11 "STALE: candidate is dirty"
-  HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"
-  [ "$HEAD_SHA" = "$(field "$APPROVED" head)" ] \
-    && [ "$TREE_SHA" = "$(field "$APPROVED" tree)" ] \
-    || die 11 "STALE: approval belongs to another candidate"
-}
 can_renew() {
   case "$STATUS" in CAP_REACHED) return 0 ;; PENDING|DIVERGED) return 1 ;; esac
   valid_decimal "$ATTEMPTS" 7 && [ "$ATTEMPTS" -ge "$LOOP_CAP" ] || return 1
-  [ "$STATUS" != APPROVED ] || ! (assert_approval_current) >/dev/null 2>&1
+  [ "$STATUS" != APPROVED ] || [ "$(field "$APPROVED" head)" != "$(head_sha)" ]
 }
 assert_claim() {
   provided="$1"; expected="$(field "$CANDIDATE" claim_token)"
@@ -433,7 +406,7 @@ case "$VERB" in
       exit 0
     fi
     [ "$4" = "$base" ] && [ "$(head_sha)" = "$head" ] && [ "$5" = "$(field "$CANDIDATE" fingerprint)" ] \
-      || die 11 "STALE: the dispatch does not match the clean candidate"
+      || die 11 "STALE: the checkout does not match the claim; restore it, or abort the claim and begin again"
     prompt_scope_exact - "$base" "$head" "$spec"
     case "$?" in
       0) ;;
@@ -549,10 +522,10 @@ case "$VERB" in
     [ -n "$CLAIM_TOKEN" ] || die 7 "cannot create required-review claim token"
     LOG_BYTES="$(wc -c 2>/dev/null < "$STATE_DIR/$THREAD.log" | tr -d ' ')"; LOG_BYTES="${LOG_BYTES:-0}"
     case "$LOG_BYTES" in ''|*[!0-9]*) die 7 "cannot measure review log" ;; esac
-    printf 'version=1\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nattempt=%s\nclaim_token=%s\nround_before=%s\nlog_bytes=%s\nworktree=%s\ntimestamp=%s\n' \
+    printf 'version=1\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nattempt=%s\nclaim_token=%s\nround_before=%s\nlog_bytes=%s\ntimestamp=%s\n' \
       "$HEAD_SHA" "$TREE_SHA" "$FP" "$BASE_SHA" "$SPEC_PATH" "$CAP" "$LOOP_START" \
       "$ATTEMPT" "$CLAIM_TOKEN" "$ROUND_BEFORE" "$LOG_BYTES" \
-      "$ROOT" "$(timestamp)" | atomic_write "$PREPARED" \
+      "$(timestamp)" | atomic_write "$PREPARED" \
       || die 7 "cannot prepare claim"
     # Checked after the journal exists: of two first claims in parallel, each then sees the other.
     [ -f "$LOOP_STATE" ] || refuse_second_contract
@@ -579,7 +552,6 @@ case "$VERB" in
     LOOP_START="$(field "$CANDIDATE" loop_start_round)"
     HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"
     # A runtime failure keeps the claim PENDING so the finished result can still be recorded.
-    FP="$(fingerprint)" && [ -n "$FP" ] || die 7 "fingerprint_unavailable: restore the runtime and retry record on this claim"
     VERDICT=""
     if [ -f "$RESULT" ]; then
       VERDICT="$(result_verdict)"; verdict_rc=$?
@@ -605,7 +577,6 @@ case "$VERB" in
     elif ! clean_candidate; then STALE_REASON=dirty_worktree
     elif [ "$HEAD_SHA" != "$C_HEAD" ]; then STALE_REASON=head_moved
     elif [ "$TREE_SHA" != "$C_TREE" ]; then STALE_REASON=tree_moved
-    elif [ "$FP" != "$C_FP" ]; then STALE_REASON=content_fingerprint_changed
     elif [ ! -f "$PROMPT" ] || [ ! -f "$RESULT" ] || [ "$DISPATCH_FP" != "$C_FP" ]; then
       STALE_REASON=verdict_not_attributable_to_this_candidate
     elif [ "$ROUND_NOW" -ne $((ROUND_BEFORE + 1)) ]; then STALE_REASON=round_counter_mismatch
@@ -704,7 +675,32 @@ case "$VERB" in
   check)
     [ "$#" -eq 2 ] || usage
     assert_no_live_dispatch
-    assert_approval_current
+    [ -f "$CANDIDATE" ] && [ -f "$REVIEW_STATE" ] && [ -f "$APPROVED" ] \
+      || die 10 "NO_APPROVAL"
+    cmp -s "$REVIEW_STATE" "$APPROVED" \
+      || die 10 "NO_APPROVAL: incomplete approval publication"
+    [ "$(field "$REVIEW_STATE" status)" = APPROVED ] \
+      && [ "$(field "$APPROVED" verdict)" = APPROVE ] \
+      && [ "$(field "$APPROVED" gate_eligible)" = true ] \
+      && [ "$(field "$APPROVED" mode)" = foreground ] \
+      && [ -n "$(field "$APPROVED" base_sha)" ] \
+      && [ -n "$(field "$APPROVED" spec_path)" ] \
+      && [ -n "$(field "$APPROVED" claim_token)" ] \
+      && [ "$(field "$APPROVED" claim_token)" = "$(field "$CANDIDATE" claim_token)" ] \
+      && [ "$(field "$APPROVED" head)" = "$(field "$CANDIDATE" head)" ] \
+      && [ "$(field "$APPROVED" tree)" = "$(field "$CANDIDATE" tree)" ] \
+      && [ "$(field "$APPROVED" fingerprint)" = "$(field "$CANDIDATE" fingerprint)" ] \
+      && [ "$(field "$APPROVED" base_sha)" = "$(field "$CANDIDATE" base_sha)" ] \
+      && [ "$(field "$APPROVED" spec_path)" = "$(field "$CANDIDATE" spec_path)" ] \
+      || die 10 "NO_APPROVAL"
+    [ "$(review_round)" = "$(field "$APPROVED" round)" ] \
+      && [ "$(cat "$STATE_DIR/$THREAD.last-base" 2>/dev/null)" = "$(field "$APPROVED" base_sha)" ] \
+      || die 10 "NO_APPROVAL: newer dispatch or missing actual base"
+    clean_candidate || die 11 "STALE: candidate is dirty"
+    HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"
+    [ "$HEAD_SHA" = "$(field "$APPROVED" head)" ] \
+      && [ "$TREE_SHA" = "$(field "$APPROVED" tree)" ] \
+      || die 11 "STALE: approval belongs to another candidate"
     echo "CODEX_CC_REQUIRED_REVIEW APPROVE thread=$THREAD head=$HEAD_SHA tree=$TREE_SHA fingerprint=$(field "$APPROVED" fingerprint) base_sha=$(field "$APPROVED" base_sha) spec_path=$(field "$APPROVED" spec_path)"
     ;;
   renew)

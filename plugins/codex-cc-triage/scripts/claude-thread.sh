@@ -398,10 +398,10 @@ acquire_lock() {
 }
 
 detect_target_ref() {
-  local current candidate remote_default
+  local current candidate
   current="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
-  remote_default="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"
-  for candidate in ${remote_default:+"$remote_default"} origin/main main origin/master master; do
+  for candidate in origin/main main origin/master master \
+      "$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"; do
     if git rev-parse --verify -q "$candidate^{commit}" >/dev/null 2>&1; then
       if [ "$candidate" = "$current" ]; then
         printf '%s\n' "HEAD"

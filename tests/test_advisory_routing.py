@@ -174,6 +174,10 @@ class AdvisoryRouting(unittest.TestCase):
         self.call("dispatch", "review", "known", prompt="review")
         trunk = subprocess.check_output(["git", "rev-parse", "trunk"], cwd=self.repo, text=True)
         self.assertEqual((self.state() / "known.base").read_text(), trunk)
+        self.git("update-ref", "refs/remotes/origin/main", "trunk^")
+        self.call("dispatch", "review", "renamed-remote", prompt="review")
+        main = subprocess.check_output(["git", "rev-parse", "trunk^"], cwd=self.repo, text=True)
+        self.assertEqual((self.state() / "renamed-remote.base").read_text(), main)
 
     def test_hangup_keeps_the_lease_until_claude_ends(self):
         env = {**self.env, "FAKE_CLAUDE_SLEEP_SECONDS": "3"}

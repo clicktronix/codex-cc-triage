@@ -529,6 +529,50 @@ class ProductIntegrity(unittest.TestCase):
         path = re.search(r'claim_token line of (.+)$', pending.stderr, re.M)[1]
         self.assertIn(f'claim_token={claim}\n', Path(path).read_text())
 
+    def driver(self, *args, prompt=None):
+        return self.cmd(['bash', SCRIPTS/'claude-thread.sh', *args], prompt)
+
+    def test_begin_leaves_an_unrelated_advisory_conversation_alone(self):
+        self.assertEqual(self.driver('dispatch', 'plan', 'planned', prompt='Plan.').returncode, 0)
+        self.assertEqual(self.driver('dispatch', 'review', 'elsewhere', self.head, prompt='Review.').returncode, 0)
+        for thread in ('planned', 'elsewhere'):
+            refused = self.gate('begin', thread, '--base', self.base, '--spec', 'spec.md')
+            self.assertEqual(refused.returncode, 10, refused.stdout)
+            self.assertIn('use a new name', refused.stderr)
+            self.assertEqual(self.driver('reply', thread, prompt='More.').returncode, 0)
+        self.assertEqual(self.driver('dispatch', 'review', 'review', self.base, prompt='Review.').returncode, 0)
+        self.assertEqual(self.launch_and_record(self.claim(), 'APPROVE').returncode, 0)
+
+    def test_a_changed_checkout_keeps_the_verdict(self):
+        claim = self.begin(); self.assertEqual(self.dispatch().returncode, 0)
+        stray = self.repo/'stray.txt'; stray.write_text('log\n')
+        recorded = self.gate('record', 'review', 'foreground', claim)
+        self.assertEqual(recorded.returncode, 11, recorded.stderr)
+        self.assertIn('the approval is kept', recorded.stderr)
+        stray.unlink()
+        self.assertEqual(self.gate('check', 'review').returncode, 0)
+        claim = self.begin(); self.assertEqual(self.dispatch().returncode, 0)
+        self.git('commit', '-q', '--allow-empty', '-m', 'early')
+        self.assertIn(self.head, self.gate('record', 'review', 'foreground', claim).stderr)
+        self.git('switch', '-q', '--detach', self.head)
+        self.assertEqual(self.gate('check', 'review').returncode, 0)
+
+    def test_a_second_dispatch_cannot_replace_a_finished_result(self):
+        claim = self.begin(); self.assertEqual(self.dispatch().returncode, 0)
+        again = self.dispatch()
+        self.assertEqual(again.returncode, 10, again.stdout)
+        self.assertIn('ROUND_COMPLETED', again.stderr)
+        self.assertEqual((self.root/'args').read_text().splitlines().count('-p'), 1)
+        self.assertEqual(self.gate('record', 'review', 'foreground', claim).returncode, 0)
+
+    def test_an_ownerless_lease_blocks_only_while_it_is_fresh(self):
+        claim = self.begin()
+        lease = self.sd/'review.active'; lease.mkdir()
+        fresh = self.gate('abort', 'review', 'tool-failure', claim)
+        self.assertIn('dispatch is active', fresh.stderr)
+        os.utime(lease, (946684800, 946684800))
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'tool-failure', claim).stderr)
+
     def test_mutating_reviewer_never_publishes_a_completed_result(self):
         claim=self.begin()
         self.env.update(FAKE_CLAUDE_MUTATE='1',FAKE_CLAUDE_PROJECT_DIR=str(self.repo))

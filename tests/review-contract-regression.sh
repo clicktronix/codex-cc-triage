@@ -166,13 +166,12 @@ fi
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1
 dispatch REQUEST_CHANGES "$(required_prompt)"
-dispatch APPROVE "$(required_prompt)"
+dispatch APPROVE "$(required_prompt)" 2>/dev/null; second_rc=$?
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-stale_reason="$(sed -n 's/^reason=//p' "$STATE/review-run-1.review-state")"
 reviewctl check review-run-1 >/dev/null 2>&1; check_rc=$?
 reviewctl begin review-run-1 --base "$BASE" --spec docs/spec.md --cap 1 \
   >/dev/null 2>&1; cap_rc=$?
-if [ "$rc" -eq 11 ] && [ "$stale_reason" = round_counter_mismatch ] \
+if [ "$rc" -eq 10 ] && [ "$second_rc" -eq 10 ] \
     && [ "$check_rc" -eq 10 ] && [ "$cap_rc" -eq 10 ] \
     && grep -qxF status=CAP_REACHED "$STATE/review-run-1.review-state"; then
   ok "two dispatches cannot turn a cap-1 REQUEST_CHANGES into approval"
@@ -191,7 +190,7 @@ dispatch APPROVE "$(required_prompt)"
 OUT="$(record_required review-run-1 2>&1)"; rc=$?
 if [ "$rc" -eq 0 ] && [ "$first_claim" != "$second_claim" ] \
     && printf '%s' "$OUT" | grep -q '^CODEX_CC_REQUIRED_REVIEW APPROVE '; then
-  ok "refuted or deferred findings require a fresh review of the same candidate"
+  ok "refuted or waived findings require a fresh review of the same candidate"
 else
   bad "same-candidate reconsideration did not require and accept a fresh claim"
 fi
@@ -273,10 +272,10 @@ begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch APPROVE "$(required_prompt)"
 printf 'dirty\n' >> "$REPO/file.txt"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && reason_is dirty_worktree \
-  && ok "dirty worktree has a distinct stale reason" \
-  || bad "dirty worktree stale reason"
 git -C "$REPO" restore file.txt
+[ "$rc" -eq 11 ] && reviewctl check review-run-1 >/dev/null 2>&1 \
+  && ok "a dirty worktree keeps the recorded approval until it is clean" \
+  || bad "dirty worktree lost the approval"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
@@ -296,20 +295,10 @@ dispatch APPROVE "$(required_prompt)"
 printf 'next head\n' >> "$REPO/file.txt"
 git -C "$REPO" add file.txt && git -C "$REPO" commit -qm 'move head'
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && reason_is head_moved \
-  && ok "moved HEAD has a distinct stale reason" \
-  || bad "moved HEAD stale reason"
 git -C "$REPO" reset -q --hard HEAD^
-
-reset_review
-begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
-dispatch APPROVE "$(required_prompt)"
-sed -i.bak 's/^tree=.*/tree=0000000000000000000000000000000000000000/' "$STATE/review-run-1.candidate"
-rm -f "$STATE/review-run-1.candidate.bak"
-record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && reason_is tree_moved \
-  && ok "tree mismatch has a distinct stale reason" \
-  || bad "tree mismatch stale reason"
+[ "$rc" -eq 11 ] && reviewctl check review-run-1 >/dev/null 2>&1 \
+  && ok "a moved HEAD keeps the recorded approval for its commit" \
+  || bad "moved HEAD lost the approval"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
@@ -533,15 +522,17 @@ if [ "$rc" -eq 7 ] && grep -qxF "$$" "$T/outside-active/pid"; then
 else
   bad "symlinked dispatch lease was followed"
 fi
+reviewctl reset stale-contention >/dev/null
 mkdir "$STATE/malformed-active-run.active"
 printf 'not-a-pid\n' > "$STATE/malformed-active-run.active/pid"
 reviewctl begin malformed-active-run --base "$BASE" --spec docs/spec.md --cap 5 \
   >/dev/null 2>&1; rc=$?
-if [ "$rc" -eq 10 ] && [ ! -f "$STATE/malformed-active-run.candidate" ]; then
-  ok "malformed dispatch lease fails closed"
+if [ "$rc" -eq 0 ] && [ -f "$STATE/malformed-active-run.candidate" ]; then
+  ok "a malformed dispatch lease is stale for the gate as for the driver"
 else
-  bad "malformed dispatch lease was treated as free"
+  bad "malformed dispatch lease blocked the gate"
 fi
+reviewctl reset malformed-active-run >/dev/null
 printf 'outside-log\n' > "$T/outside-thread.log"
 ln "$T/outside-thread.log" "$STATE/hardlink-run.log"
 printf 'Review without mutating a linked log.\n' | env \

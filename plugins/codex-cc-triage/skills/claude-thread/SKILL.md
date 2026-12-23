@@ -64,6 +64,3 @@ decision already given. Corruption itself adds no rounds.
 
 If the candidate has moved since `CLAIM_INCOMPLETE`, reset the thread with `new`: that claim was
 never dispatched, so count only the earlier rounds as used.
-
-For `INVALID_DISPATCH_LEASE`, establish whether a dispatch is still running before
-recovery. Never remove a lease whose owner might be active.

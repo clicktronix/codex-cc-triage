@@ -195,17 +195,8 @@ acquire_review_lock() {
 assert_no_live_dispatch() {
   allowed_pid="${1:-}"
   [ -d "$ACTIVE_LEASE" ] || return 0
-  active="$(cat "$ACTIVE_LEASE/pid" 2>/dev/null)"
-  case "$active" in
-    ''|0|0[0-9]*|*[!0-9]*)
-      die 10 "INVALID_DISPATCH_LEASE: verify process ownership and follow claude-thread Recovery; do not discard an active lease"
-      ;;
-  esac
-  [ "${#active}" -le 12 ] \
-    || die 10 "INVALID_DISPATCH_LEASE: verify process ownership and follow claude-thread Recovery; do not discard an active lease"
-  [ "$active" = "$allowed_pid" ] && return 0
-  kill -0 "$active" 2>/dev/null \
-    && die 10 "thread dispatch is active: $THREAD"
+  [ -z "$allowed_pid" ] || [ "$(cat "$ACTIVE_LEASE/pid" 2>/dev/null)" != "$allowed_pid" ] || return 0
+  codex_cc_lock_is_stale "$ACTIVE_LEASE" pid || die 10 "thread dispatch is active: $THREAD"
   # Leave the dead lease for the driver's ownership-checked reclaim. Recovery
   # of an unfinished claim must preserve the session id and conversation log.
   return 0
@@ -388,6 +379,8 @@ case "$VERB" in
     fi
     [ "$(field "$REVIEW_STATE" status)" = PENDING ] && [ -f "$CANDIDATE" ] \
       || die 10 "REQUIRED_THREAD_RESERVED: begin a required round first"
+    [ "$VERB" = header ] || [ ! -f "$STATE_DIR/$THREAD.last-result" ] \
+      || die 10 "ROUND_COMPLETED: record the finished result first"
     base="$(field "$CANDIDATE" base_sha)"; head="$(field "$CANDIDATE" head)"; spec="$(field "$CANDIDATE" spec_path)"
     [ -n "$base" ] && [ -n "$head" ] && [ -n "$spec" ] || invalid_claim
     if [ "$VERB" = header ]; then
@@ -487,6 +480,10 @@ case "$VERB" in
         && [ "$LOOP_CAP" = "$CAP" ] \
         || die 10 "REVIEW_CONTRACT_CHANGED: restore the original base/spec/cap, or start a new lifecycle for an authorized contract change"
     else
+      [ ! -s "$STATE_DIR/$THREAD.id" ] \
+        || { [ "$(cat "$STATE_DIR/$THREAD.mode" 2>/dev/null)" = review ] \
+          && [ "$(cat "$STATE_DIR/$THREAD.base" 2>/dev/null)" = "$BASE_SHA" ]; } \
+        || die 10 "ADVISORY_THREAD: this thread holds another conversation; use a new name for the required review"
       LOOP_START="$CURRENT_ROUND"
       ATTEMPTS=0
     fi
@@ -534,7 +531,6 @@ case "$VERB" in
     C_SPEC="$(field "$CANDIDATE" spec_path)"; C_CAP="$(field "$CANDIDATE" cap)"
     ATTEMPT="$(field "$CANDIDATE" attempt)"
     LOOP_START="$(field "$CANDIDATE" loop_start_round)"
-    HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"
     # A runtime failure keeps the claim PENDING so the finished result can still be recorded.
     VERDICT=""
     if [ -f "$RESULT" ]; then
@@ -553,9 +549,6 @@ case "$VERB" in
     if ! $CAP_VALID; then STALE_REASON=malformed_cap
     elif ! $ROUND_VALID; then STALE_REASON=malformed_round_state
     elif [ -z "$C_BASE" ] || [ -z "$C_SPEC" ]; then STALE_REASON=malformed_candidate_scope
-    elif ! clean_candidate; then STALE_REASON=dirty_worktree
-    elif [ "$HEAD_SHA" != "$C_HEAD" ]; then STALE_REASON=head_moved
-    elif [ "$TREE_SHA" != "$C_TREE" ]; then STALE_REASON=tree_moved
     elif [ ! -f "$PROMPT" ] || [ ! -f "$RESULT" ] || [ "$DISPATCH_FP" != "$C_FP" ]; then
       STALE_REASON=verdict_not_attributable_to_this_candidate
     elif [ "$ROUND_NOW" -ne $((ROUND_BEFORE + 1)) ]; then STALE_REASON=round_counter_mismatch
@@ -570,8 +563,8 @@ case "$VERB" in
       esac
     fi
     if [ -n "$STALE_REASON" ]; then
-      write_state STALE "${VERDICT:-NONE}" false "$HEAD_SHA" "$TREE_SHA" "${DISPATCH_FP:-unknown}" "$ROUND_NOW" "$STALE_REASON"
-      die 11 "STALE ($STALE_REASON): verdict does not cover the current clean candidate"
+      write_state STALE "${VERDICT:-NONE}" false "$C_HEAD" "$C_TREE" "${DISPATCH_FP:-unknown}" "$ROUND_NOW" "$STALE_REASON"
+      die 11 "STALE ($STALE_REASON): the result does not belong to this claim"
     fi
     case "$VERDICT" in
       APPROVE)
@@ -588,7 +581,7 @@ case "$VERB" in
           die 10 "CAP_REACHED: blocking findings remain after $C_CAP attempt(s)"
         fi
         write_state REQUEST_CHANGES REQUEST_CHANGES false "$C_HEAD" "$C_TREE" "$C_FP" "$ROUND_NOW" blocking_findings_open
-        die 10 "REQUEST_CHANGES: commit valid fixes as a new candidate, or keep the same candidate for refuted/deferred findings; then begin and review again"
+        die 10 "REQUEST_CHANGES: commit valid fixes as a new candidate, or keep the same candidate for refuted or waived findings; then begin and review again"
         ;;
       *)
         if [ "$ATTEMPT" -ge "$C_CAP" ]; then
@@ -656,11 +649,11 @@ case "$VERB" in
     [ "$(review_round)" = "$(field "$APPROVED" round)" ] \
       && [ "$(cat "$STATE_DIR/$THREAD.last-base" 2>/dev/null)" = "$(field "$APPROVED" base_sha)" ] \
       || die 10 "NO_APPROVAL: newer dispatch or missing actual base"
-    clean_candidate || die 11 "STALE: candidate is dirty"
+    clean_candidate || die 11 "STALE: the approval is kept, but the worktree is not clean; clean it and run check"
     HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"
     [ "$HEAD_SHA" = "$(field "$APPROVED" head)" ] \
       && [ "$TREE_SHA" = "$(field "$APPROVED" tree)" ] \
-      || die 11 "STALE: approval belongs to another candidate"
+      || die 11 "STALE: the approval is kept for commit $(field "$APPROVED" head); run check on it"
     echo "CODEX_CC_REQUIRED_REVIEW APPROVE thread=$THREAD head=$HEAD_SHA tree=$TREE_SHA fingerprint=$(field "$APPROVED" fingerprint) base_sha=$(field "$APPROVED" base_sha) spec_path=$(field "$APPROVED" spec_path)"
     ;;
   renew)

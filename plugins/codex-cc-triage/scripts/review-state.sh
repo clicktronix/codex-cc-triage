@@ -299,10 +299,10 @@ PY
 write_state() { # status verdict eligible mode head tree fp round reason
   base="$(field "$CANDIDATE" base_sha)"; spec="$(field "$CANDIDATE" spec_path)"
   cap="$(field "$CANDIDATE" cap)"; start="$(field "$CANDIDATE" loop_start_round)"
-  claim="$(field "$CANDIDATE" claim_token)"; expires="$(field "$CANDIDATE" claim_expires_at)"
-  printf 'version=1\nstatus=%s\nverdict=%s\ngate_eligible=%s\nmode=%s\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nclaim_token=%s\nclaim_expires_at=%s\nround=%s\nreason=%s\ntimestamp=%s\n' \
+  claim="$(field "$CANDIDATE" claim_token)"
+  printf 'version=1\nstatus=%s\nverdict=%s\ngate_eligible=%s\nmode=%s\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nclaim_token=%s\nround=%s\nreason=%s\ntimestamp=%s\n' \
     "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$base" "$spec" "$cap" "$start" \
-    "$claim" "$expires" "$8" "$9" "$(timestamp)" \
+    "$claim" "$8" "$9" "$(timestamp)" \
     | atomic_write "$REVIEW_STATE" || die 7 "cannot write review state"
 }
 write_loop_state() { # base spec cap start attempts [renewed_by]; renewed_by is carried over
@@ -544,15 +544,14 @@ case "$VERB" in
     ATTEMPT=$((ATTEMPTS + 1)); ROUND_BEFORE="$CURRENT_ROUND"
     CLAIMED_AT="$(date +%s 2>/dev/null)"
     case "$CLAIMED_AT" in ''|*[!0-9]*) die 7 "cannot timestamp required-review claim" ;; esac
-    CLAIM_EXPIRES_AT=$((CLAIMED_AT + 3600))
     CLAIM_TOKEN="$(printf '%s\n' "$ROOT" "$THREAD" "$HEAD_SHA" "$FP" "$ATTEMPT" "$$" "$CLAIMED_AT" \
       | git hash-object --stdin 2>/dev/null)"
     [ -n "$CLAIM_TOKEN" ] || die 7 "cannot create required-review claim token"
     LOG_BYTES="$(wc -c 2>/dev/null < "$STATE_DIR/$THREAD.log" | tr -d ' ')"; LOG_BYTES="${LOG_BYTES:-0}"
     case "$LOG_BYTES" in ''|*[!0-9]*) die 7 "cannot measure review log" ;; esac
-    printf 'version=1\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nattempt=%s\nclaim_token=%s\nclaim_expires_at=%s\nround_before=%s\nlog_bytes=%s\nworktree=%s\ntimestamp=%s\n' \
+    printf 'version=1\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nattempt=%s\nclaim_token=%s\nround_before=%s\nlog_bytes=%s\nworktree=%s\ntimestamp=%s\n' \
       "$HEAD_SHA" "$TREE_SHA" "$FP" "$BASE_SHA" "$SPEC_PATH" "$CAP" "$LOOP_START" \
-      "$ATTEMPT" "$CLAIM_TOKEN" "$CLAIM_EXPIRES_AT" "$ROUND_BEFORE" "$LOG_BYTES" \
+      "$ATTEMPT" "$CLAIM_TOKEN" "$ROUND_BEFORE" "$LOG_BYTES" \
       "$ROOT" "$(timestamp)" | atomic_write "$PREPARED" \
       || die 7 "cannot prepare claim"
     # Checked after the journal exists: of two first claims in parallel, each then sees the other.

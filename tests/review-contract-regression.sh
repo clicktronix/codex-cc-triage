@@ -138,7 +138,7 @@ status_output="$(CODEX_CC_TRIAGE_PROJECT_DIR="$REPO" CODEX_CC_TRIAGE_STATE_DIR="
   bash "$DRIVER" status review-run-1 2>&1)"; rc=$?
 if [ "$rc" -eq 0 ] && printf '%s' "$status_output" | grep -q 'required=PENDING' \
     && printf '%s' "$status_output" | grep -q 'gate_eligible=false' \
-    && printf '%s' "$status_output" | grep -Eq 'claim_expires_at=[0-9]+'; then
+    && ! printf '%s' "$status_output" | grep -q 'claim_expires_at'; then
   ok "status exposes a required-only pending claim"
 else
   bad "status hid the required pending state"

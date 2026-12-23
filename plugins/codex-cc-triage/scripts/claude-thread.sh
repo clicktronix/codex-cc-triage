@@ -477,7 +477,7 @@ resolve_thread() {
 status_threads() {
   local requested="${1:-}"
   local found=0 names thread mode base session rounds state activity last
-  local required_file required_status required_verdict required_gate required_reason required_expiry
+  local required_file required_status required_verdict required_gate required_reason
   local archive archive_count=0 archive_bytes=0 size
   for archive in "$STATE_DIR"/*.archive.*; do
     [ -f "$archive" ] && [ ! -L "$archive" ] || continue
@@ -501,7 +501,6 @@ status_threads() {
     required_verdict="$(sed -n 's/^verdict=//p' "$required_file" 2>/dev/null | head -1)"
     required_gate="$(sed -n 's/^gate_eligible=//p' "$required_file" 2>/dev/null | head -1)"
     required_reason="$(sed -n 's/^reason=//p' "$required_file" 2>/dev/null | head -1)"
-    required_expiry="$(sed -n 's/^claim_expires_at=//p' "$required_file" 2>/dev/null | head -1)"
     mode="$(cat "$STATE_DIR/$thread.mode" 2>/dev/null || true)"
     [ -n "$mode" ] || { [ -n "$required_status" ] && mode=review || mode='?'; }
     base="$(cat "$STATE_DIR/$thread.base" 2>/dev/null || true)"
@@ -531,9 +530,9 @@ status_threads() {
       fi
     done
     if [ -n "$required_status" ]; then
-      printf '\trequired=%s\tgate_eligible=%s\tverdict=%s\treason=%s\tclaim_expires_at=%s' \
+      printf '\trequired=%s\tgate_eligible=%s\tverdict=%s\treason=%s' \
         "$required_status" "${required_gate:-?}" "${required_verdict:-NONE}" \
-        "${required_reason:--}" "${required_expiry:--}"
+        "${required_reason:--}"
     fi
     printf '\n'
   done <<< "$names"

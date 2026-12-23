@@ -22,7 +22,7 @@ bash "<plugin-root>/scripts/claude-thread.sh" name "<ask|plan|review>" "<task-la
 
 - `status` lists task thread, mode, pinned review-base commit, completed rounds, health state, and
   Claude session ID. For a required lifecycle it also reports the authoritative `required`,
-  `gate_eligible`, `verdict`, `reason`, and claim-expiry fields, including `PENDING`, `STALE`,
+  `gate_eligible`, `verdict` and `reason` fields, including `PENDING`, `STALE`,
   `CAP_REACHED`, and `DIVERGED`. It also shows retained archive count, bytes and location,
   including a named thread whose live state was reset. Use `review-state.sh check` for approval.
 - `resolve` selects a requested or sole eligible thread, including a renewed required contract. Explicit names can refer to a linked worktree. Ask for a choice on ambiguity.

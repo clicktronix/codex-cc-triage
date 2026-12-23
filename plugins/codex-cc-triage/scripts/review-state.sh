@@ -650,11 +650,11 @@ case "$VERB" in
     [ "$(review_round)" = "$(field "$APPROVED" round)" ] \
       && [ "$(cat "$STATE_DIR/$THREAD.last-base" 2>/dev/null)" = "$(field "$APPROVED" base_sha)" ] \
       || die 10 "NO_APPROVAL: newer dispatch or missing actual base"
-    clean_candidate || die 11 "STALE: the approval is kept, but the worktree is not clean; clean it and run check"
+    clean_candidate || die 11 "STALE: the approval is kept, but the worktree has other changes; commit or set them aside, then run check"
     HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"
     [ "$HEAD_SHA" = "$(field "$APPROVED" head)" ] \
       && [ "$TREE_SHA" = "$(field "$APPROVED" tree)" ] \
-      || die 11 "STALE: the approval is kept for commit $(field "$APPROVED" head); run check on it"
+      || die 11 "STALE: the approval is kept for commit $(field "$APPROVED" head); HEAD is another candidate and needs its own round"
     echo "CODEX_CC_REQUIRED_REVIEW APPROVE thread=$THREAD head=$HEAD_SHA tree=$TREE_SHA fingerprint=$(field "$APPROVED" fingerprint) base_sha=$(field "$APPROVED" base_sha) spec_path=$(field "$APPROVED" spec_path)"
     ;;
   renew)

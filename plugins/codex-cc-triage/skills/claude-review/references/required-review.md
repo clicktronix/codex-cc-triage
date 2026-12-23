@@ -9,7 +9,7 @@ Resolve the base to a literal commit, and keep it for the lifetime of the thread
 ```bash
 thread='<thread>' base='<base-sha>' spec='<spec-path>' cap='<1-7, or empty to keep the pinned cap>'
 gate="<plugin-root>/scripts/review-state.sh"
-bash "$gate" begin "$thread" --base "$base" --spec "$spec" ${cap:+--cap "$cap"} || exit $?
+bash "$gate" begin "$thread" --base "$base" --spec "$spec" ${cap:+--cap} ${cap:+"$cap"} || exit $?
 header=$(bash "$gate" header "$thread") || exit $?
 { printf '%s\n' "$header"; cat; } <<'CODEX_CC_TRIAGE_PROMPT' | bash "<plugin-root>/scripts/claude-thread.sh" dispatch review "$thread" "$base"
 <complete review scope and acceptance evidence>
@@ -26,13 +26,13 @@ After the foreground result, including blocking findings, immediately run:
 bash "<plugin-root>/scripts/review-state.sh" record "<thread>" foreground "<claim>"
 ```
 
-`record` exits 10 for `REQUEST_CHANGES` and `abort` exits 10 for `ABORTED`: both are normal results. If `record` or `check` says the approval is kept, restore the approved commit and a clean worktree, then run `check`.
+`record` exits 10 for `REQUEST_CHANGES` and `abort` exits 10 for `ABORTED`: both are normal results. If `record` or `check` says the approval is kept, it covers only the commit it names. Newer commits need a new round. To deliver the approved commit, check it out without discarding other work, then run `check`.
 
 If there is no completed result to record:
 
 - Dispatch still running (`claude-thread.sh status "<thread>"` shows `state=busy`): wait for that process to exit, then record.
-- Response stopped by the dollar cap: dispatch the same request again on this claim; it continues the session. If the cap stops it again, record the incomplete round.
-- Exit 3, 4 or 5 without a dollar-cap stop: run `review-state.sh abort "<thread>" dispatch-failure "<claim>"` (or `timeout`, `tool-failure`); it returns the round. After a timeout raise `CODEX_CC_TRIAGE_TIMEOUT_SECONDS` before the retry.
+- Response stopped by the dollar cap: dispatch the same request again on this claim; it continues the session. If the cap stops it again, record the incomplete round; after any other failure dispatch again on this claim.
+- Exit 3, 4 or 5 on a claim the dollar cap never stopped: run `review-state.sh abort "<thread>" dispatch-failure "<claim>"` (or `timeout`, `tool-failure`); it returns the round. After a timeout raise `CODEX_CC_TRIAGE_TIMEOUT_SECONDS` before the retry.
 - Exit 14: start the request with the `header` lines and dispatch again.
 - Exit 11: restore the claimed checkout and base, or abort the claim and begin again.
 - `ROUND_COMPLETED` from dispatch or `abort`: record the finished round.

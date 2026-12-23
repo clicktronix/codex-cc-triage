@@ -175,9 +175,8 @@ class AdvisoryRouting(unittest.TestCase):
         trunk = subprocess.check_output(["git", "rev-parse", "trunk"], cwd=self.repo, text=True)
         self.assertEqual((self.state() / "known.base").read_text(), trunk)
         self.git("update-ref", "refs/remotes/origin/main", "trunk^")
-        self.call("dispatch", "review", "renamed-remote", prompt="review")
-        main = subprocess.check_output(["git", "rev-parse", "trunk^"], cwd=self.repo, text=True)
-        self.assertEqual((self.state() / "renamed-remote.base").read_text(), main)
+        self.call("dispatch", "review", "gitflow", prompt="review")
+        self.assertEqual((self.state() / "gitflow.base").read_text(), trunk)
 
     def test_hangup_keeps_the_lease_until_claude_ends(self):
         env = {**self.env, "FAKE_CLAUDE_SLEEP_SECONDS": "3"}
@@ -201,11 +200,21 @@ class AdvisoryRouting(unittest.TestCase):
                            env={**self.env, "FAKE_CLAUDE_FAIL": "1"}, rc=3)
         self.assertIn("fake Claude stderr", failed.stderr)
 
-    def test_a_changed_worktree_is_not_blamed_on_claude(self):
-        changed = self.call("dispatch", "ask", "topic", prompt="question", rc=5,
-                            env={**self.env, "FAKE_CLAUDE_MUTATE": "1", "FAKE_CLAUDE_PROJECT_DIR": str(self.repo)})
-        self.assertIn("repository changed during the Claude call", changed.stderr)
-        self.assertNotIn("Claude changed", changed.stderr)
+    def test_an_advisory_answer_survives_a_changed_worktree(self):
+        env = {**self.env, "FAKE_CLAUDE_MUTATE": "1", "FAKE_CLAUDE_PROJECT_DIR": str(self.repo)}
+        for extra in ((), ("--oneshot",)):
+            changed = self.call("dispatch", "ask", "topic", *extra, prompt="question", env=env)
+            self.assertIn("FAKE_INITIAL", changed.stdout)
+            self.assertIn("repository changed during the Claude call", changed.stderr)
+        self.assertIn("FAKE_RESUME", self.call("reply", "topic", prompt="follow up").stdout)
+
+    def test_a_failed_first_call_does_not_pin_the_mode(self):
+        self.call("dispatch", "ask", "topic", prompt="question", env={**self.env, "FAKE_CLAUDE_FAIL": "1"}, rc=3)
+        self.call("dispatch", "plan", "topic", prompt="plan")
+        self.assertIn("mode=plan", self.call("status", "topic").stdout)
+
+    def test_reset_names_a_thread_that_does_not_exist(self):
+        self.assertIn("does not exist", self.call("new", "typo", rc=6).stderr)
 
     def test_usage_lists_every_action(self):
         usage = self.call("unknown", rc=2).stderr

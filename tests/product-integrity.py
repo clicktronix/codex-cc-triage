@@ -573,6 +573,13 @@ class ProductIntegrity(unittest.TestCase):
         os.utime(lease, (946684800, 946684800))
         self.assertIn('ABORTED', self.gate('abort', 'review', 'tool-failure', claim).stderr)
 
+    def test_required_prompt_states_the_verdict_line(self):
+        rule = 'End with one line containing only APPROVE or REQUEST_CHANGES, without formatting. Write that line once.'
+        self.assertEqual(self.launch_and_record(self.claim(), 'Fine.\nAPPROVE  \n').returncode, 0)
+        self.assertTrue((self.root/'prompt').read_text().endswith(rule))
+        self.assertEqual(self.driver('dispatch', 'ask', 'aside', prompt='Why?').returncode, 0)
+        self.assertNotIn(rule, (self.root/'prompt').read_text())
+
     def test_mutating_reviewer_never_publishes_a_completed_result(self):
         claim=self.begin()
         self.env.update(FAKE_CLAUDE_MUTATE='1',FAKE_CLAUDE_PROJECT_DIR=str(self.repo))

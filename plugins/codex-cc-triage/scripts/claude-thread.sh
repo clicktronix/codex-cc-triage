@@ -400,8 +400,8 @@ acquire_lock() {
 detect_target_ref() {
   local current candidate
   current="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
-  for candidate in origin/main main origin/master master \
-      "$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)"; do
+  for candidate in "$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)" \
+      origin/main main origin/master master; do
     if git rev-parse --verify -q "$candidate^{commit}" >/dev/null 2>&1; then
       if [ "$candidate" = "$current" ]; then
         printf '%s\n' "HEAD"
@@ -547,9 +547,10 @@ status_threads() {
 
 reset_thread() {
   local thread="$1" archive="" suffix source_file
-  local archive_files=()
+  local archive_files=() leftover_lock=false
   validate_thread "$thread"
   assert_thread_files_safe "$thread"
+  if [ -d "$STATE_DIR/$thread.active" ] || [ -d "$STATE_DIR/$thread.review-lock" ]; then leftover_lock=true; fi
   acquire_lock "$thread"
   if ! $REQUIRED_RUNTIME && has_review_state "$thread"; then die 7 "reset this review in its Git repository"; fi
   for suffix in id mode base log worktree claim-prep candidate review-state review-loop approved last-prompt last-result last-fingerprint last-base failed last-error.json last-error.stderr last-stderr; do
@@ -557,6 +558,7 @@ reset_thread() {
     [ -f "$source_file" ] || continue
     archive_files+=("$thread.$suffix")
   done
+  [ "${#archive_files[@]}" -gt 0 ] || $leftover_lock || die 6 "thread does not exist: $thread"
   if [ "${#archive_files[@]}" -gt 0 ]; then
     archive="$(mktemp "$STATE_DIR/$thread.archive.XXXXXX")" || die 7 "cannot archive thread"
     tar -cf "$archive" -C "$STATE_DIR" "${archive_files[@]}" || die 7 "cannot preserve previous thread state"
@@ -668,12 +670,12 @@ run_claude() {
   local context_file="$CONTEXT_DIR/$thread.context.md"
   local existing_id existing_mode comparison stored_base resolved_target snapshot_start after_preflight before
   local role_prompt full_prompt
-  local claude_rc after parse_rc returned_id result metadata
+  local claude_rc parse_rc returned_id result metadata required=false
   existing_id="$(cat "$id_file" 2>/dev/null || true)"
   existing_mode="$(cat "$mode_file" 2>/dev/null || true)"
   assert_thread_files_safe "$thread"
 
-  if [ -n "$existing_mode" ] && [ "$existing_mode" != "$mode" ]; then
+  if [ -n "$existing_id" ] && [ -n "$existing_mode" ] && [ "$existing_mode" != "$mode" ]; then
     die 6 "thread '$thread' belongs to mode '$existing_mode', not '$mode'"
   fi
   if [ -n "$existing_id" ]; then
@@ -686,11 +688,12 @@ run_claude() {
 
   # An advisory preflight failure remains visible in status. A required claim
   # already has its own status. Leave its evidence intact until a launch.
-  if ! has_review_state "$thread"; then
+  if has_review_state "$thread"; then
+    $REQUIRED_RUNTIME || die 7 "resume this required review in its Git repository"
+    required=true
+  else
     atomic_write "$mode_file" "$mode"
     atomic_write "$STATE_DIR/$thread.worktree" "$ROOT"
-  elif ! $REQUIRED_RUNTIME; then
-    die 7 "resume this required review in its Git repository"
   fi
 
   snapshot_start="$(worktree_fingerprint)" \
@@ -797,6 +800,11 @@ Mode: ASK. Answer the bounded question directly. Give a recommendation, the stro
 
 Codex request:
 $prompt"
+  if $required; then
+    full_prompt="$full_prompt
+
+End with one line containing only APPROVE or REQUEST_CHANGES, without formatting. Write that line once."
+  fi
 
   RAW_JSON="$(mktemp "$STATE_DIR/.claude-response.XXXXXX")" || die 7 "cannot create response file"
   STDERR_FILE="$(mktemp "$STATE_DIR/.claude-stderr.XXXXXX")" || die 7 "cannot create stderr file"
@@ -826,7 +834,7 @@ $prompt"
   fi
 
   # A required thread accepts only its pending claim's exact review prompt.
-  if $REQUIRED_RUNTIME && has_review_state "$thread"; then
+  if $required; then
     bash "$SCRIPT_DIR/review-state.sh" preflight "$thread" "$mode" "$target_ref" "$before" <<< "$prompt" || return $?
   fi
   printf '%s' "$full_prompt" | "$PYTHON_BIN" "$TIMEOUT_RUNNER" \
@@ -837,12 +845,12 @@ $prompt"
     -- "$CLAUDE_BIN" "$@"
   claude_rc=$?
 
-  after="$(worktree_fingerprint)" \
-    || die 7 "failed to fingerprint repository after Claude"
-  if [ "$before" != "$after" ]; then
-    persist_failure "$thread" "$mode"
-    $ONESHOT && die 5 "repository changed during the Claude call; the result was not accepted"
-    die 5 "repository changed during the Claude call; the result was not accepted; inspect the worktree and $STATE_DIR/$thread.last-error.*"
+  if [ "$(worktree_fingerprint)" != "$before" ]; then
+    if $required; then
+      persist_failure "$thread" "$mode"
+      die 5 "repository changed during the Claude call; the result was not accepted; inspect the worktree and $STATE_DIR/$thread.last-error.*"
+    fi
+    echo "codex-cc-triage: repository changed during the Claude call; the answer may describe the earlier state" >&2
   fi
 
   if [ "$claude_rc" -ne 0 ]; then

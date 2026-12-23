@@ -164,12 +164,13 @@ fi
 
 cp "$REPO/mutable.txt" "$TMP/before-budget-mutation"
 BRIDGE_ARGS=(dispatch review budget-mutation main)
-output="$(run_bridge "Mutation overrides recovery" env FAKE_CLAUDE_BUDGET_ERROR=1 FAKE_CLAUDE_MUTATE=1 2>&1)"
+output="$(run_bridge "Mutation keeps recovery" env FAKE_CLAUDE_BUDGET_ERROR=1 FAKE_CLAUDE_MUTATE=1 2>&1)"
 rc=$?
-if [ "$rc" -eq 5 ] && [ ! -e "$REPO/$STATE_REL/budget-mutation.id" ]; then
-  pass "repository mutation blocks budget recovery"
+if [ "$rc" -eq 3 ] && [ -e "$REPO/$STATE_REL/budget-mutation.id" ] \
+  && printf '%s' "$output" | grep -q 'repository changed during the Claude call'; then
+  pass "an advisory session stays recoverable when the repository changes"
 else
-  fail "budget mutation guard (rc=$rc, output=$output)"
+  fail "advisory budget recovery (rc=$rc, output=$output)"
 fi
 cp "$TMP/before-budget-mutation" "$REPO/mutable.txt"
 
@@ -459,19 +460,21 @@ before_mutation="$(cat "$REPO/mutable.txt")"
 BRIDGE_ARGS=(dispatch plan plan-mutation)
 output="$(run_bridge "Mutate" env FAKE_CLAUDE_MUTATE=1 2>&1)"
 rc=$?
-if [ "$rc" -eq 5 ] && [ "$(cat "$REPO/mutable.txt")" != "$before_mutation" ]; then
-  pass "mutation guard detects changed dirty content"
+if [ "$rc" -eq 0 ] && [ "$(cat "$REPO/mutable.txt")" != "$before_mutation" ] \
+  && printf '%s' "$output" | grep -q 'repository changed during the Claude call'; then
+  pass "mutation warning covers changed dirty content"
 else
-  fail "mutation guard detects changed dirty content (rc=$rc, output=$output)"
+  fail "mutation warning covers changed dirty content (rc=$rc, output=$output)"
 fi
 
 BRIDGE_ARGS=(dispatch plan plan-stage-mutation)
 output="$(run_bridge "Stage" env FAKE_CLAUDE_STAGE=1 2>&1)"
 rc=$?
-if [ "$rc" -eq 5 ] && ! git -C "$REPO" diff --cached --quiet -- tracked.txt; then
-  pass "mutation guard detects index-only changes"
+if [ "$rc" -eq 0 ] && ! git -C "$REPO" diff --cached --quiet -- tracked.txt \
+  && printf '%s' "$output" | grep -q 'repository changed during the Claude call'; then
+  pass "mutation warning covers index-only changes"
 else
-  fail "mutation guard detects index-only changes (rc=$rc, output=$output)"
+  fail "mutation warning covers index-only changes (rc=$rc, output=$output)"
 fi
 git -C "$REPO" reset -q HEAD -- tracked.txt
 

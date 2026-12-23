@@ -254,6 +254,7 @@ for raw in lines:
       continue
     if not raw.strip():
       continue
+    raw = raw.rstrip()
     last_outside_fence = raw
     if raw in {"APPROVE", "REQUEST_CHANGES"}:
         verdicts.append(raw)

@@ -7,11 +7,11 @@ description: Use to inspect codex-cc-triage Claude threads and archives, or main
 
 Follow [ownership.md](../references/ownership.md). Inspect state as needed without a new
 permission question. Reset only your owned idle thread: an obsolete advisory one, a required one
-whose base, spec or cap the user agreed to change, or one that [Recovery](#recovery) resets. Preserve threads needed by active
-work and required delivery.
+whose base, spec or cap the user agreed to change, one whose Claude session can no longer be
+resumed, or one that [Recovery](#recovery) resets. For a required thread carry the used rounds over
+as in Recovery. Preserve threads needed by active work and required delivery.
 
-Resolve `<plugin-root>` as two directories above this skill's directory (the parent of `skills/`),
-not as the `skills/` directory itself, then run one operation:
+Run one operation:
 
 ```bash
 bash "<plugin-root>/scripts/claude-thread.sh" status
@@ -50,17 +50,13 @@ the response), the session ID and review base are retained, but the review is in
 Continue an advisory thread with `reply` or `dispatch`; for a required one follow the same section.
 Do not reset or infer approval from a partial result.
 
-A failed first call can leave its session ID only in `<thread>.last-error.json`; do not start a
-fresh session silently when that state needs recovery.
-
 For `INVALID_CLAIM_STATE`, inspect the claim, loop, log and saved result; a malformed
 claim does not necessarily invalidate the round count. Restore an intact matching snapshot
 if available; never invent state fields or approval. If restoration is impossible,
-archive/reset the owned idle thread with
-`new`. Carry findings and the confirmed remaining rounds into the next lifecycle, counting
-completed or unresolved claims as used. If no rounds remain or the count is unknown,
-report once and continue safe work; more rounds need the user's authorization, reusing a
-decision already given. Corruption itself adds no rounds.
+archive/reset the owned idle thread with `new`. Carry findings and the confirmed remaining rounds
+into the next lifecycle: pass them as `--cap <remaining>`, counting completed or unresolved claims
+as used. If no rounds remain or the count is unknown, report once and continue safe work; more
+rounds need the user's authorization, reusing a decision already given. Corruption itself adds no rounds.
 
 If the candidate has moved since `CLAIM_INCOMPLETE`, reset the thread with `new`: that claim was
 never dispatched, so count only the earlier rounds as used.

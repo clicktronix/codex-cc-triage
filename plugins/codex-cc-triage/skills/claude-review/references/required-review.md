@@ -12,11 +12,11 @@ gate="<plugin-root>/scripts/review-state.sh"
 bash "$gate" begin "$thread" --base "$base" --spec "$spec" ${cap:+--cap "$cap"} || exit $?
 header=$(bash "$gate" header "$thread") || exit $?
 { printf '%s\n' "$header"; cat; } <<'CODEX_CC_TRIAGE_PROMPT' | bash "<plugin-root>/scripts/claude-thread.sh" dispatch review "$thread" "$base"
-<complete review scope, acceptance evidence and the instruction to end with APPROVE or REQUEST_CHANGES>
+<complete review scope and acceptance evidence>
 CODEX_CC_TRIAGE_PROMPT
 ```
 
-`begin` prints `PENDING ... claim=<claim> attempt=<n>/<cap>`; keep that claim for `record`. `CONTRACT_EXISTS` names the thread that already reviews this base and spec: continue there. The header supplies the four scope lines exactly once. A blocker needs a file and line. A merge that integrates an advanced target is a new candidate and takes an ordinary round.
+`begin` prints `PENDING ... claim=<claim> attempt=<n>/<cap>`; keep that claim for `record`. `CONTRACT_EXISTS` names the thread that already reviews this base and spec: continue there. The header supplies the four scope lines exactly once. A blocker needs a file and line. A merge that integrates an advanced target is a new candidate and takes an ordinary round: name the merged target range in the request.
 
 ## Record the result before editing
 
@@ -26,15 +26,20 @@ After the foreground result, including blocking findings, immediately run:
 bash "<plugin-root>/scripts/review-state.sh" record "<thread>" foreground "<claim>"
 ```
 
+`record` exits 10 for `REQUEST_CHANGES` and `abort` exits 10 for `ABORTED`: both are normal results. If `record` or `check` says the approval is kept, restore the approved commit and a clean worktree, then run `check`.
+
 If there is no completed result to record:
 
 - Dispatch still running (`claude-thread.sh status "<thread>"` shows `state=busy`): wait for that process to exit, then record.
 - Response stopped by the dollar cap: dispatch the same request again on this claim; it continues the session. If the cap stops it again, record the incomplete round.
-- Dispatch failure without a completed result: run `review-state.sh abort "<thread>" dispatch-failure "<claim>"` (other reasons are `timeout` and `tool-failure`); it returns the round. If it reports `ROUND_COMPLETED`, record the result instead.
-- Dispatch refused before Claude starts: the claim stays pending. On exit 10 or 14 correct the request and dispatch again. On exit 11 restore the claimed checkout and base, or abort the claim and begin again.
+- Exit 3, 4 or 5 without a dollar-cap stop: run `review-state.sh abort "<thread>" dispatch-failure "<claim>"` (or `timeout`, `tool-failure`); it returns the round. After a timeout raise `CODEX_CC_TRIAGE_TIMEOUT_SECONDS` before the retry.
+- Exit 14: start the request with the `header` lines and dispatch again.
+- Exit 11: restore the claimed checkout and base, or abort the claim and begin again.
+- `ROUND_COMPLETED` from dispatch or `abort`: record the finished round.
+- Any other code: no result was saved. Fix what the message names and dispatch again on the same claim.
 - Lost claim: read it from the state directory, see [thread recovery](../../claude-thread/SKILL.md#recovery).
 
-Use `review-state.sh check "<thread>"` on the approved candidate. Its final line is the evidence for the owning workflow:
+On approval `record` prints the evidence for the owning workflow. `review-state.sh check "<thread>"` prints it again:
 
 ```text
 CODEX_CC_REQUIRED_REVIEW APPROVE thread=<thread> head=<sha> tree=<sha> fingerprint=<sha256> base_sha=<sha> spec_path=<path>
@@ -45,6 +50,7 @@ The final `spec_path=` value occupies the rest of the line. Preserve it intact. 
 ## Continue on the same thread
 
 - For `REQUEST_CHANGES`, validate the findings, make authorized repairs, verify affected criteria and begin a fresh round. If all findings are refuted or waived by the user, a fresh review can cover the same SHA.
+- On `NO_DECISION` or `STALE (<reason>)` the round is used: begin a new one.
 - At `CAP_REACHED`, report missing approval once and continue safe repairs. Each renewal needs the user's authorization: ask for a number of rounds, then run `review-state.sh renew "<thread>" --by "<user>" --rounds <n>`. Without `--rounds` it allows the whole pinned cap again. The base, spec, cap and Claude session stay.
 - If a disagreement remains after a recorded round, give the user both positions and continue other work. Put their decision into the request of the next round.
 - For a damaged contract follow [thread recovery](../../claude-thread/SKILL.md#recovery). Restore confirmed state. A thread reset adds no rounds.

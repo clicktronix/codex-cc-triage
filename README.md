@@ -35,13 +35,13 @@ A persistent advisory call resumes the same Claude session. Use `--once` for a s
 
 ## Required review and evidence
 
-A new required review allows seven rounds; `--cap 1..7` sets fewer. A thread keeps its pinned base, spec and cap. One line of commits has one thread per base and spec: `begin` on a second thread answers `CONTRACT_EXISTS` with the name of the first while the first one's last candidate is `HEAD` or its ancestor. Each `begin` claims one round, and an abort before any result returns it. At `CAP_REACHED` more rounds need the user's authorization and `review-state.sh renew`.
+A new required review allows seven rounds; `--cap 1..7` sets fewer. A thread keeps its pinned base, spec and cap. One line of commits has one thread per base and spec: `begin` on a second thread answers `CONTRACT_EXISTS` with the name of the first while the first one's last candidate is `HEAD` or its ancestor. Each `begin` claims one round, and an abort before any result returns it, except after a dollar-cap stop, which uses the round. At `CAP_REACHED` more rounds need the user's authorization and `review-state.sh renew`.
 
 Record the foreground result against its claim **before editing or committing**. The driver checks the actual comparison base, clean candidate, tree, fingerprint, spec, prompt and round. Only a current approval produces `CODEX_CC_REQUIRED_REVIEW APPROVE`. A reviewer timeout, a response stopped by the dollar cap or an unresolved finding leaves delivery pending. See [the exact protocol](plugins/codex-cc-triage/skills/claude-review/references/required-review.md) and [recovery](plugins/codex-cc-triage/skills/claude-thread/SKILL.md#recovery).
 
 ## Claude's access and state
 
-The child runs with `--safe-mode`, `--permission-mode dontAsk`, `--strict-mcp-config` and the built-in Read, Glob and Grep tools. Codex gathers web, test, browser and database evidence within its own task permissions. A review request includes committed, staged, unstaged and untracked changes. An oversized context fails before the model call. A fingerprint check compares the Git worktree at the endpoints; keep the candidate stable throughout review.
+The child runs with `--safe-mode`, `--permission-mode dontAsk`, `--strict-mcp-config` and the built-in Read, Glob and Grep tools. Codex gathers web, test, browser and database evidence within its own task permissions. A review request includes committed, staged, unstaged and untracked changes. An oversized context fails before the model call. When the worktree changes during the call, an advisory answer comes with a warning and a required round is refused.
 
 Git thread state lives under `<git-common-dir>/codex-cc-triage/threads/` so named sessions survive worktree removal. The disposable Git context is self-ignored under `.agent-state/codex-cc-triage/`. Legacy state migration preserves its source. Status and recovery retain the known session ID and partial diagnostics after a response stopped by the dollar cap. Reset archives the named thread. Inspect archives before disposal.
 
@@ -70,8 +70,8 @@ Another tool can drive a required review through `plugins/codex-cc-triage/script
 | --- | --- |
 | `begin <thread> --base <ref> --spec <path> [--cap 1..7]` | Claims a round: `PENDING head=<sha> tree=<sha> fingerprint=<sha256> claim=<token> attempt=<n>/<cap>`. A refusal at the cap keeps a recorded approval |
 | `header <thread>` | The four scope lines that open the review request |
-| `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval |
-| `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round that produced no result; exits 10 with `ABORTED` |
+| `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval. Exits 11 with the approval kept when the checkout is no longer the approved clean commit |
+| `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round that produced no result, except after a dollar-cap stop; exits 10 with `ABORTED` |
 | `check <thread>` | The marker, while the approval covers the clean `HEAD`, on any branch |
 | `renew <thread> --by <who> [--rounds 1..cap]` | Once the cap is used up and no approval covers `HEAD`, allows that many more rounds on the same thread, the whole cap by default: `RENEWED thread=<thread> attempts=<used>/<cap> authorized_by=<who>` |
 | `mode <thread>` | `required` or `advisory` |

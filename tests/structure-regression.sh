@@ -92,7 +92,7 @@ echo "PASS disabled validation job mutation is rejected"
 
 ownership="$ROOT/plugins/codex-cc-triage/skills/references/ownership.md"
 for obligation in \
-  'The Claude subprocess requires outbound network access.' \
+  'The driver needs outbound network access and writes state under the common Git directory.' \
   'never recommend disabling the sandbox globally' \
   'do not seed the findings you suspect and do not cap how many Claude may report' \
   'Do not paste secrets or unrelated proprietary context.' \

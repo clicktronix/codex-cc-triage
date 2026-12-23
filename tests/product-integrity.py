@@ -481,6 +481,20 @@ class ProductIntegrity(unittest.TestCase):
         self.git('switch', '-qc', 'another')
         self.assertEqual(self.gate('check', 'review').stdout, recorded.stdout)
 
+    def test_dollar_cap_continues_on_the_same_claim(self):
+        claim = self.claim('--cap', '1')
+        self.env['FAKE_CLAUDE_BUDGET_ERROR'] = '1'
+        self.assertEqual(self.dispatch().returncode, 3)
+        del self.env['FAKE_CLAUDE_BUDGET_ERROR']
+        self.assertEqual(self.launch_and_record(claim, 'APPROVE').returncode, 0)
+        self.assertIn('--resume', (self.root/'args').read_text().splitlines())
+
+    def test_a_lost_claim_token_is_recoverable(self):
+        claim = self.begin()
+        pending = self.gate('begin', 'review', '--base', self.base, '--spec', 'spec.md')
+        path = re.search(r'claim_token line of (.+)$', pending.stderr, re.M)[1]
+        self.assertIn(f'claim_token={claim}\n', Path(path).read_text())
+
     def test_mutating_reviewer_never_publishes_a_completed_result(self):
         claim=self.begin()
         self.env.update(FAKE_CLAUDE_MUTATE='1',FAKE_CLAUDE_PROJECT_DIR=str(self.repo))

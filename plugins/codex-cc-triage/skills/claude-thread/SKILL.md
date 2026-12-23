@@ -6,8 +6,9 @@ description: Use to inspect codex-cc-triage Claude threads and archives, or main
 # Claude Thread
 
 Follow [ownership.md](../references/ownership.md). Inspect state as needed without a new
-permission question; reset only your owned idle obsolete advisory threads or follow
-[Recovery](#recovery). Preserve threads needed by active work and required delivery.
+permission question. Reset only your owned idle thread: an obsolete advisory one, a required one
+whose base, spec or cap the user agreed to change, or one that [Recovery](#recovery) resets. Preserve threads needed by active
+work and required delivery.
 
 Resolve `<plugin-root>` as two directories above this skill's directory (the parent of `skills/`),
 not as the `skills/` directory itself, then run one operation:
@@ -40,20 +41,25 @@ bash "<plugin-root>/scripts/claude-thread.sh" name "<ask|plan|review>" "<task-la
 
 ## Recovery
 
+`status` prints the state directory. In it `<thread>.review-loop` holds the pinned base, spec and
+cap, and the `claim_token` line of `<thread>.candidate` is the claim of a pending round. With a lost
+claim, take it from there and [record or abort the round](../claude-review/references/required-review.md#record-the-result-before-editing).
+
 For `state=budget_exhausted` (the dollar cap set by `CODEX_CC_TRIAGE_MAX_BUDGET_USD` stopped
 the response), the session ID and review base are retained, but the review is incomplete.
-Continue with `reply` or `dispatch` on the same thread. Do not reset or infer approval from a
-partial result. Older plugin
-versions may retain identity only in `last-error.json`; do not start a fresh session
-silently when that state needs recovery.
+Continue an advisory thread with `reply` or `dispatch`; for a required one follow the same section.
+Do not reset or infer approval from a partial result.
+
+A failed first call can leave its session ID only in `<thread>.last-error.json`; do not start a
+fresh session silently when that state needs recovery.
 
 For `INVALID_CLAIM_STATE`, inspect the claim, loop, log and saved result; a malformed
 claim does not necessarily invalidate the round count. Restore an intact matching snapshot
 if available; never invent state fields or approval. If restoration is impossible, or
-the owner has resolved a terminal divergence, archive/reset the owned idle thread with
+the user has settled a `DIVERGED` review, archive/reset the owned idle thread with
 `new`. Carry findings and the confirmed remaining rounds into the next lifecycle, counting
 completed or unresolved claims as used. If no rounds remain or the count is unknown,
-report once and continue safe work; more rounds need the owner's authorization, reusing a
+report once and continue safe work; more rounds need the user's authorization, reusing a
 decision already given. Corruption or divergence itself adds no rounds.
 
 For `INVALID_DISPATCH_LEASE`, establish whether a dispatch is still running before

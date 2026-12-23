@@ -24,10 +24,10 @@ Prefer the thread already identified in the current task. For a new thread run `
 
 ## Dispatch
 
-Claude has read-only Read/Glob/Grep tools. Codex runs delegated tests, looks up first-party sources and returns the relevant excerpt. Release, external comments, changes of scope and acceptance waivers belong to the owner.
+Claude has read-only Read/Glob/Grep tools. Codex runs delegated tests, looks up first-party sources and returns the relevant excerpt. Release, external comments, changes of scope and acceptance waivers belong to the user.
 
 - `--once` requests one pass on the named persistent conversation. `--oneshot` means one ephemeral response: append `--oneshot` to the advisory dispatch. Return the answer directly.
 - For an advisory call in the background, start the same driver once using the host's yielding process tool. Continue observing that process by its returned session handle. If no such tool is available, wait in the foreground. On an interrupted wait inspect thread status before considering a retry. Required review uses the foreground result and its claim.
-- A failed resume retains its identity. Surface the driver diagnostic, resolve what it asks for and use the same thread. If the session must be replaced, tell the owner why. A response stopped by the dollar cap is incomplete; continue on the same thread.
+- A failed resume retains its identity. Surface the driver diagnostic, resolve what it asks for and use the same thread. If the session must be replaced, tell the user why. A response stopped by the dollar cap is incomplete: follow [Recovery](../claude-thread/SKILL.md#recovery).
 
 Return validated findings and the checks that support them. A reviewer can request evidence within the original task. Address confirmed defects and their causes across affected consumers. After a changed candidate, refresh the affected evidence. Group genuine decisions for the user and continue the parts already requested.

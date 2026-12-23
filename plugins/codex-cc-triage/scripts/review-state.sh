@@ -504,13 +504,13 @@ case "$VERB" in
     STATUS="$(field "$REVIEW_STATE" status)"
     case "$STATUS" in
       PENDING)
-        die 10 "PENDING: finish or abort the claimed review round before begin"
+        die 10 "PENDING: finish or abort the claimed review round before begin; its token is the claim_token line of $CANDIDATE"
         ;;
       CAP_REACHED)
-        die 10 "CAP_REACHED: report missing approval and continue safe work; more rounds need the owner's renew"
+        die 10 "CAP_REACHED: report missing approval and continue safe work; more rounds need the user's authorization and renew"
         ;;
       DIVERGED)
-        die 10 "DIVERGED: return disagreements to the owner, continue safe repairs and follow claude-thread Recovery within the remaining authorization"
+        die 10 "DIVERGED: return disagreements to the user, continue safe repairs and follow claude-thread Recovery within the remaining authorization"
         ;;
     esac
     if [ -f "$LOOP_STATE" ]; then

@@ -13,4 +13,4 @@ bash "<plugin-root>/scripts/claude-thread.sh" dispatch plan "<thread>" <<'CODEX_
 CODEX_CC_TRIAGE_PROMPT
 ```
 
-Validate each objection against code or current primary sources. When a revised plan needs another assessment, reuse the thread. Finish on approval, optional comments only, or the round limit: five rounds for a new iterative plan, fewer when the owner sets fewer. `--once` and `--oneshot` both finish after the first response. Report the recommendation, remaining uncertainty and, for persistent sessions, the thread name.
+Validate each objection against code or current primary sources. When a revised plan needs another assessment, reuse the thread. Finish on approval, optional comments only, or the round limit: five rounds for a new iterative plan, fewer when the user sets fewer. `--once` and `--oneshot` both finish after the first response. Report the recommendation, remaining uncertainty and, for persistent sessions, the thread name.

@@ -422,6 +422,36 @@ class ProductIntegrity(unittest.TestCase):
         self.assertNotIn('CAP_REACHED', self.launch_and_record(self.claim(), changes).stderr)
         self.assertIn('CAP_REACHED', self.launch_and_record(self.claim(), changes).stderr)
 
+    def test_a_second_thread_cannot_open_the_same_contract(self):
+        docs = self.repo/'docs'; docs.mkdir(); (docs/'plan.md').write_text('Plan\n')
+        self.git('add', 'docs'); self.git('commit', '-qm', 'plan')
+        begin = ('--base', self.base, '--spec')
+        self.assertEqual(self.gate('begin', 'first', *begin, 'docs/plan.md').returncode, 0)
+        for spec in ('docs/plan.md', 'docs/./plan.md'):
+            second = self.gate('begin', 'second', *begin, spec)
+            self.assertEqual(second.returncode, 10, second.stdout)
+            self.assertIn('CONTRACT_EXISTS: thread first', second.stderr)
+            self.assertEqual(self.gate('mode', 'second').stdout, 'advisory\n')
+        self.assertEqual(self.gate('begin', 'other-spec', *begin, 'spec.md').returncode, 0)
+        parallel = self.root/'parallel'
+        self.git('worktree', 'add', '-qb', 'parallel', str(parallel))
+        self.env['CODEX_CC_TRIAGE_PROJECT_DIR'] = str(parallel)
+        self.assertEqual(self.gate('begin', 'second', *begin, 'docs/plan.md').returncode, 0)
+
+    def test_concurrent_threads_never_both_hold_one_contract(self):
+        begin = ('--base', self.base, '--spec', 'spec.md')
+        for _ in range(5):
+            subprocess.run(['rm', '-rf', str(self.repo/'.git/codex-cc-triage')], check=True)
+            results = self.together(('begin', 'first', *begin), ('begin', 'second', *begin))
+            self.assertIn([rc for rc, _, _ in results], ([0, 10], [10, 10]), results)
+            self.assertIn('CONTRACT_EXISTS', results[1][2])
+
+    def test_an_empty_range_is_refused(self):
+        empty = self.gate('begin', 'review', '--base', self.head, '--spec', 'spec.md')
+        self.assertEqual(empty.returncode, 2, empty.stdout)
+        self.assertIn('nothing to review', empty.stderr)
+        self.assertEqual(self.gate('mode', 'review').stdout, 'advisory\n')
+
     def test_mutating_reviewer_never_publishes_a_completed_result(self):
         claim=self.begin()
         self.env.update(FAKE_CLAUDE_MUTATE='1',FAKE_CLAUDE_PROJECT_DIR=str(self.repo))

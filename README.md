@@ -35,7 +35,7 @@ A persistent advisory call resumes the same Claude session. Use `--once` for a s
 
 ## Required review and evidence
 
-A new required review allows seven rounds; `--cap 1..7` sets fewer. A thread keeps its pinned base, spec and cap. Each `begin` claims one round, and an abort before any result returns it. At `CAP_REACHED` more rounds need the user's authorization and `review-state.sh renew`.
+A new required review allows seven rounds; `--cap 1..7` sets fewer. A thread keeps its pinned base, spec and cap. One worktree has one thread per base and spec: `begin` on a second one answers `CONTRACT_EXISTS` with the name of the first. Each `begin` claims one round, and an abort before any result returns it. At `CAP_REACHED` more rounds need the user's authorization and `review-state.sh renew`.
 
 Record the foreground result against its claim **before editing or committing**. The driver checks the actual comparison base, clean candidate, tree, fingerprint, spec, prompt and round. Only a current approval produces `CODEX_CC_REQUIRED_REVIEW APPROVE`. A reviewer timeout, a response stopped by the dollar cap or an unresolved finding leaves delivery pending. See [the exact protocol](plugins/codex-cc-triage/skills/claude-review/references/required-review.md) and [recovery](plugins/codex-cc-triage/skills/claude-thread/SKILL.md#recovery).
 
@@ -79,7 +79,7 @@ Another tool can drive a required review through `plugins/codex-cc-triage/script
 
 The request goes to `scripts/claude-thread.sh dispatch review <thread> <base>` on stdin and must start with the `header` lines.
 
-Exit codes: 0 for `begin`, `header`, `mode`, `renew`, and `record` or `check` with the marker; 2 usage; 7 state or runtime failure, with a pending claim kept for retry; 10 refused by the lifecycle (`PENDING`, `REQUEST_CHANGES`, `NO_DECISION`, `CAP_REACHED`, `RENEW_REFUSED`, `NO_APPROVAL`, `INVALID_CLAIM_STATE` and similar, named on stderr); 11 `STALE`; 13 the candidate is not clean or the spec is untracked or a symlink; 14 the request does not start with the `header` lines.
+Exit codes: 0 for `begin`, `header`, `mode`, `renew`, and `record` or `check` with the marker; 2 usage, including a base equal to the candidate; 7 state or runtime failure, with a pending claim kept for retry; 10 refused by the lifecycle (`PENDING`, `REQUEST_CHANGES`, `NO_DECISION`, `CAP_REACHED`, `CONTRACT_EXISTS`, `RENEW_REFUSED`, `NO_APPROVAL`, `INVALID_CLAIM_STATE` and similar, named on stderr); 11 `STALE`; 13 the candidate is not clean or the spec is untracked or a symlink; 14 the request does not start with the `header` lines.
 
 The approval marker is one line:
 

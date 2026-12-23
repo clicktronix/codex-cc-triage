@@ -34,6 +34,8 @@ class AdvisoryRouting(unittest.TestCase):
         (self.repo / "spec.md").write_text("Subject\n")
         self.git("add", "spec.md")
         self.git("commit", "-qm", "baseline")
+        (self.repo / "spec.md").write_text("Candidate\n")
+        self.git("commit", "-qam", "candidate")
 
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
@@ -50,7 +52,7 @@ class AdvisoryRouting(unittest.TestCase):
         return Path(self.call("--read-only", script=SCRIPTS / "state-dir.sh", cwd=cwd).stdout.strip())
 
     def test_oneshot_isolated_from_reserved_name_and_no_claude_session(self):
-        self.call("begin", "topic", "--base", "HEAD", "--spec", "spec.md",
+        self.call("begin", "topic", "--base", "HEAD^", "--spec", "spec.md",
                   script=SCRIPTS / "review-state.sh")
         state = self.state()
         before = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()}
@@ -118,7 +120,7 @@ class AdvisoryRouting(unittest.TestCase):
         self.assertEqual(self.call("resolve", cwd=other).stdout.strip(), "design")
         self.assertEqual(self.call("resolve", "design").stdout.strip(), "design")
         self.assertIn("question", self.call("resolve", "missing", rc=6).stderr)
-        self.call("begin", "gate", "--base", "HEAD", "--spec", "spec.md", script=SCRIPTS / "review-state.sh")
+        self.call("begin", "gate", "--base", "HEAD^", "--spec", "spec.md", script=SCRIPTS / "review-state.sh")
         ambiguous = self.call("resolve", rc=8)
         self.assertIn("question", ambiguous.stderr)
         self.assertIn("gate", ambiguous.stderr)

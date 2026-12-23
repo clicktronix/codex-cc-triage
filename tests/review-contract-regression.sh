@@ -119,13 +119,6 @@ else
   bad "exact approval marker (rc=$rc out=$OUT)"
 fi
 
-reviewctl begin canonical-run --base "$BASE" --spec ././docs/spec.md --cap 5 >/dev/null
-if grep -qxF 'spec_path=docs/spec.md' "$STATE/canonical-run.candidate"; then
-  ok "required spec path is canonicalized"
-else
-  bad "required spec path kept a leading ./"
-fi
-
 printf 'moved\n' >> "$REPO/file.txt"
 reviewctl check review-run-1 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 11 ] && ok "worktree movement invalidates approval" || bad "moved approval was accepted"
@@ -133,6 +126,13 @@ git -C "$REPO" restore file.txt
 
 echo "== required lifecycle ownership and attribution =="
 reset_review
+reviewctl begin canonical-run --base "$BASE" --spec ././docs/spec.md --cap 5 >/dev/null
+if grep -qxF 'spec_path=docs/spec.md' "$STATE/canonical-run.candidate"; then
+  ok "required spec path is canonicalized"
+else
+  bad "required spec path kept a leading ./"
+fi
+reviewctl reset canonical-run >/dev/null
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 status_output="$(CODEX_CC_TRIAGE_PROJECT_DIR="$REPO" CODEX_CC_TRIAGE_STATE_DIR="$STATE" \
   bash "$DRIVER" status review-run-1 2>&1)"; rc=$?
@@ -492,6 +492,7 @@ if [ "$successes" -eq 1 ] && [ "$attempts" -eq 1 ]; then
 else
   bad "concurrent begin bypassed pending ownership (rc=$rc1/$rc2 attempts=${attempts:-missing})"
 fi
+reviewctl reset concurrent-run >/dev/null
 mkdir "$STATE/stale-contention.review-lock"
 printf '99999999\n' > "$STATE/stale-contention.review-lock/owner"
 pids=""

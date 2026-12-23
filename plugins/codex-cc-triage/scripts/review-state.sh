@@ -314,6 +314,23 @@ write_loop_state() { # base spec cap start attempts [renewed_by]; renewed_by is 
   } | atomic_write "$LOOP_STATE" || die 7 "cannot write review loop"
 }
 invalid_claim() { die 10 "INVALID_CLAIM_STATE: inspect saved state; follow claude-thread Recovery before resetting"; }
+# The spec path as Git tracks it, or nothing: docs/./plan.md and docs/plan.md are one spec.
+tracked_spec() { git --literal-pathspecs ls-files -z --error-unmatch -- "$1" 2>/dev/null | tr -d '\0'; }
+refuse_second_contract() { # The cap belongs to base, spec and worktree, not to a thread name.
+  local kind path name owner
+  # A claim writes its loop before it removes its journal, so scanning journals first misses neither.
+  for kind in claim-prep review-loop; do
+    for path in "$STATE_DIR"/*."$kind"; do
+      name="${path##*/}"; name="${name%.*}"
+      [ "$name" != "$THREAD" ] && [ -f "$path" ] && [ ! -L "$path" ] || continue
+      owner="$(field "$path" worktree)"; [ -n "$owner" ] || owner="$(cat "$STATE_DIR/$name.worktree" 2>/dev/null)"
+      [ "$owner" = "$ROOT" ] && [ "$(field "$path" base_sha)" = "$BASE_SHA" ] \
+        && [ "$(tracked_spec "$(field "$path" spec_path)")" = "$SPEC_PATH" ] || continue
+      rm -f "$PREPARED"
+      die 10 "CONTRACT_EXISTS: thread $name already reviews this base and spec; continue or renew it there"
+    done
+  done
+}
 is_required() { [ -f "$LOOP_STATE" ] || [ -f "$PREPARED" ] || [ -f "$CANDIDATE" ] || [ -f "$REVIEW_STATE" ] || [ -f "$APPROVED" ]; }
 publish_claim() { # The journal is complete; publishing it again yields the same claim.
   local attempt token
@@ -457,19 +474,19 @@ case "$VERB" in
       CAP="${CAP:-7}"
     fi
     case "$CAP" in [1-7]) ;; *) die 2 "required review cap must be 1..7" ;; esac
-    while [ "${SPEC_PATH#./}" != "$SPEC_PATH" ]; do SPEC_PATH="${SPEC_PATH#./}"; done
     case "$SPEC_PATH" in
       /*|..|../*|*/..|*/../*|*[[:cntrl:]]*) die 2 "spec must be a stable, single-line repo-relative path" ;;
     esac
     [ ! -L "$SPEC_PATH" ] || die 13 "required review spec must not be a symlink"
     [ -f "$SPEC_PATH" ] || die 2 "spec file not found: $SPEC_PATH"
-    git --literal-pathspecs ls-files --error-unmatch -- "$SPEC_PATH" >/dev/null 2>&1 \
-      || die 13 "required review spec must be tracked"
+    SPEC_PATH="$(tracked_spec "$SPEC_PATH")"
+    [ -n "$SPEC_PATH" ] || die 13 "required review spec must be tracked"
     BASE_SHA="$(git rev-parse --verify --end-of-options "$BASE_REF^{commit}" 2>/dev/null)" \
       || die 2 "cannot resolve review base: $BASE_REF"
     HEAD_SHA="$(head_sha)" || die 13 "required review needs an existing HEAD"
     git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA" 2>/dev/null \
       || die 2 "review base is not an ancestor of candidate"
+    [ "$BASE_SHA" != "$HEAD_SHA" ] || die 2 "review base equals the candidate HEAD: there is nothing to review"
     clean_candidate || die 13 "required review needs a clean candidate commit"
     TREE_SHA="$(tree_sha)" || die 13 "cannot resolve candidate tree"
     FP="$(fingerprint)"; [ -n "$FP" ] || die 13 "cannot fingerprint candidate"
@@ -483,6 +500,7 @@ case "$VERB" in
         grep -Fxq -- "$item" "$PREPARED" \
           || die 10 "REVIEW_CONTRACT_CHANGED: resume the interrupted begin on its original candidate"
       done
+      [ -f "$LOOP_STATE" ] || refuse_second_contract
       publish_claim; exit 0
     fi
     STATUS="$(field "$REVIEW_STATE" status)"
@@ -508,7 +526,7 @@ case "$VERB" in
       case "$LOOP_CAP" in [1-7]) ;; *) die 7 "invalid required review loop cap" ;; esac
       valid_decimal "$LOOP_START" 7 || die 7 "invalid required review loop state"
       [ "$LOOP_BASE" = "$BASE_SHA" ] \
-        && [ "$LOOP_SPEC" = "$SPEC_PATH" ] \
+        && [ "$(tracked_spec "$LOOP_SPEC")" = "$SPEC_PATH" ] \
         && [ "$LOOP_CAP" = "$CAP" ] \
         || die 10 "REVIEW_CONTRACT_CHANGED: restore the original base/spec/cap, or start a new lifecycle for an authorized contract change"
     else
@@ -534,11 +552,13 @@ case "$VERB" in
     [ -n "$CLAIM_TOKEN" ] || die 7 "cannot create required-review claim token"
     LOG_BYTES="$(wc -c 2>/dev/null < "$STATE_DIR/$THREAD.log" | tr -d ' ')"; LOG_BYTES="${LOG_BYTES:-0}"
     case "$LOG_BYTES" in ''|*[!0-9]*) die 7 "cannot measure review log" ;; esac
-    printf 'version=1\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nattempt=%s\nclaim_token=%s\nclaim_expires_at=%s\nround_before=%s\nlog_bytes=%s\ntimestamp=%s\n' \
+    printf 'version=1\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nloop_start_round=%s\nattempt=%s\nclaim_token=%s\nclaim_expires_at=%s\nround_before=%s\nlog_bytes=%s\nworktree=%s\ntimestamp=%s\n' \
       "$HEAD_SHA" "$TREE_SHA" "$FP" "$BASE_SHA" "$SPEC_PATH" "$CAP" "$LOOP_START" \
       "$ATTEMPT" "$CLAIM_TOKEN" "$CLAIM_EXPIRES_AT" "$ROUND_BEFORE" "$LOG_BYTES" \
-      "$(timestamp)" | atomic_write "$PREPARED" \
+      "$ROOT" "$(timestamp)" | atomic_write "$PREPARED" \
       || die 7 "cannot prepare claim"
+    # Checked after the journal exists: of two first claims in parallel, each then sees the other.
+    [ -f "$LOOP_STATE" ] || refuse_second_contract
     publish_claim
     ;;
 

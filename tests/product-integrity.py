@@ -452,6 +452,35 @@ class ProductIntegrity(unittest.TestCase):
         self.assertIn('nothing to review', empty.stderr)
         self.assertEqual(self.gate('mode', 'review').stdout, 'advisory\n')
 
+    def test_runtime_failures_are_reported_as_such(self):
+        for name, value in (('CODEX_CC_TRIAGE_PYTHON_BIN', str(self.root/'missing-python')),
+                            ('CODEX_CC_TRIAGE_CONTEXT_LIMIT', '5M')):
+            self.env[name] = value
+            begun = self.gate('begin', 'review', '--base', self.base, '--spec', 'spec.md')
+            self.assertEqual(begun.returncode, 7, begun.stderr)
+            self.assertIn(value, begun.stderr)
+            del self.env[name]
+        self.approve()
+        self.env['CODEX_CC_TRIAGE_PYTHON_BIN'] = str(self.root/'missing-python')
+        checked = self.gate('check', 'review')
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_unwritable_state_is_a_state_failure(self):
+        common = self.repo/'.git'
+        common.chmod(0o555); self.addCleanup(common.chmod, 0o755)
+        begun = self.gate('begin', 'review', '--base', self.base, '--spec', 'spec.md')
+        self.assertEqual(begun.returncode, 7, begun.stderr)
+
+    def test_review_covers_the_commit_under_any_branch_name(self):
+        claim = self.begin()
+        self.git('branch', '-m', 'renamed')
+        self.assertEqual(self.dispatch().returncode, 0)
+        self.git('switch', '-q', '--detach')
+        recorded = self.gate('record', 'review', 'foreground', claim)
+        self.assertEqual(recorded.returncode, 0, recorded.stderr)
+        self.git('switch', '-qc', 'another')
+        self.assertEqual(self.gate('check', 'review').stdout, recorded.stdout)
+
     def test_mutating_reviewer_never_publishes_a_completed_result(self):
         claim=self.begin()
         self.env.update(FAKE_CLAUDE_MUTATE='1',FAKE_CLAUDE_PROJECT_DIR=str(self.repo))

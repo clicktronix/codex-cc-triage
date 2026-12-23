@@ -202,7 +202,7 @@ if migration_complete; then
   printf '%s\n' "$STATE_DIR"
   exit 0
 fi
-mkdir -p "$PARENT" || exit 1
+mkdir -p "$PARENT" || exit 7
 [ ! -L "$STATE_DIR" ] || { echo "refusing symlinked thread directory" >&2; exit 7; }
 LOCK="$PARENT/migration.lock"
 RECLAIM_LOCK="$PARENT/migration-reclaim.lock"
@@ -279,7 +279,7 @@ while :; do
     $reclaim && continue
   fi
   i=$((i+1))
-  [ "$i" -lt 100 ] || { echo "state-dir.sh: migration lock is busy" >&2; exit 1; }
+  [ "$i" -lt 100 ] || { echo "state-dir.sh: migration lock is busy" >&2; exit 7; }
   sleep 0.05 2>/dev/null || sleep 1
 done
 
@@ -291,7 +291,7 @@ fi
 
 # Copy under a common-Git mutex. The legacy directory is deliberately retained
 # so an older installed plugin can still read it and collisions stay recoverable.
-mkdir -p "$STATE_DIR" || exit 1
+mkdir -p "$STATE_DIR" || exit 7
 
 if [ -d "$LEGACY_DIR" ] && [ "$LEGACY_DIR" != "$STATE_DIR" ]; then
   preflight_legacy_state || exit $?
@@ -305,22 +305,22 @@ if [ -d "$LEGACY_DIR" ] && [ "$LEGACY_DIR" != "$STATE_DIR" ]; then
     if [ ! -e "$dest" ]; then
       cp -p "$src" "$dest" 2>/dev/null || {
         echo "state-dir.sh: could not migrate $src" >&2
-        exit 1
+        exit 7
       }
     fi
   done
 fi
 
 # Publish completion even without legacy state; a later legacy directory is ignored.
-mkdir -p "$MIGRATION_DIR" || exit 1
-marker_tmp="$(mktemp "$MIGRATION_MARKER.tmp.XXXXXX")" || exit 1
+mkdir -p "$MIGRATION_DIR" || exit 7
+marker_tmp="$(mktemp "$MIGRATION_MARKER.tmp.XXXXXX")" || exit 7
 if printf 'legacy_dir=%s\n' "$LEGACY_DIR" > "$marker_tmp" \
     && mv -f "$marker_tmp" "$MIGRATION_MARKER"; then
   :
 else
   rm -f "$marker_tmp" 2>/dev/null
   echo "state-dir.sh: could not publish migration marker" >&2
-  exit 1
+  exit 7
 fi
 
 printf '%s\n' "$STATE_DIR"

@@ -171,11 +171,8 @@ def fingerprint(root: Path, state_rel: str) -> str:
         git(root, "rev-parse", "--verify", "HEAD^{commit}", check=False).strip()
         or b"(unborn)"
     )
-    branch = (
-        git(root, "symbolic-ref", "-q", "HEAD", check=False).strip() or b"(detached)"
-    )
     staged, unstaged = staged_and_unstaged_diffs(root, state_rel)
-    digest.update(b"head\0" + head + b"\0branch\0" + branch + b"\0")
+    digest.update(b"head\0" + head + b"\0")
     digest.update(b"staged\0" + staged + b"\0unstaged\0" + unstaged + b"\0")
     for relative in untracked_paths(root, state_rel):
         hash_path(digest, root, relative)
@@ -298,14 +295,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--context-limit",
         type=int,
-        default=int(
-            os.environ.get("CODEX_CC_TRIAGE_CONTEXT_LIMIT", DEFAULT_CONTEXT_LIMIT)
-        ),
+        default=os.environ.get("CODEX_CC_TRIAGE_CONTEXT_LIMIT", DEFAULT_CONTEXT_LIMIT),
     )
     parser.add_argument(
         "--file-limit",
         type=int,
-        default=int(os.environ.get("CODEX_CC_TRIAGE_FILE_LIMIT", DEFAULT_FILE_LIMIT)),
+        default=os.environ.get("CODEX_CC_TRIAGE_FILE_LIMIT", DEFAULT_FILE_LIMIT),
     )
     return parser.parse_args()
 

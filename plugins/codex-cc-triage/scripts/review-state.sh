@@ -215,7 +215,7 @@ assert_no_live_dispatch() {
 head_sha() { git rev-parse --verify HEAD 2>/dev/null; }
 tree_sha() { git rev-parse --verify 'HEAD^{tree}' 2>/dev/null; }
 fingerprint() {
-  "$PYTHON_BIN" "$SNAPSHOT" fingerprint --root "$ROOT" --state-rel "$STATE_REL" 2>/dev/null
+  "$PYTHON_BIN" "$SNAPSHOT" fingerprint --root "$ROOT" --state-rel "$STATE_REL"
 }
 clean_candidate() {
   tracked="$(git ls-files -- "$STATE_REL" 2>/dev/null || printf '__inspection_failed__\n')"
@@ -372,10 +372,8 @@ assert_approval_current() { # The recorded approval covers the current clean can
     || die 10 "NO_APPROVAL: newer dispatch or missing actual base"
   clean_candidate || die 11 "STALE: candidate is dirty"
   HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"
-  FP="$(fingerprint)"
   [ "$HEAD_SHA" = "$(field "$APPROVED" head)" ] \
     && [ "$TREE_SHA" = "$(field "$APPROVED" tree)" ] \
-    && [ "$FP" = "$(field "$APPROVED" fingerprint)" ] \
     || die 11 "STALE: approval belongs to another candidate"
 }
 can_renew() {
@@ -489,7 +487,7 @@ case "$VERB" in
     [ "$BASE_SHA" != "$HEAD_SHA" ] || die 2 "review base equals the candidate HEAD: there is nothing to review"
     clean_candidate || die 13 "required review needs a clean candidate commit"
     TREE_SHA="$(tree_sha)" || die 13 "cannot resolve candidate tree"
-    FP="$(fingerprint)"; [ -n "$FP" ] || die 13 "cannot fingerprint candidate"
+    FP="$(fingerprint)" && [ -n "$FP" ] || die 7 "fingerprint_unavailable: restore the runtime and retry"
     CURRENT_ROUND="$(review_round)"
     valid_decimal "$CURRENT_ROUND" 7 || die 7 "invalid required-review round counter"
     # Review state without its loop cannot start a fresh lifecycle.
@@ -708,7 +706,7 @@ case "$VERB" in
     [ "$#" -eq 2 ] || usage
     assert_no_live_dispatch
     assert_approval_current
-    echo "CODEX_CC_REQUIRED_REVIEW APPROVE thread=$THREAD head=$HEAD_SHA tree=$TREE_SHA fingerprint=$FP base_sha=$(field "$APPROVED" base_sha) spec_path=$(field "$APPROVED" spec_path)"
+    echo "CODEX_CC_REQUIRED_REVIEW APPROVE thread=$THREAD head=$HEAD_SHA tree=$TREE_SHA fingerprint=$(field "$APPROVED" fingerprint) base_sha=$(field "$APPROVED" base_sha) spec_path=$(field "$APPROVED" spec_path)"
     ;;
   renew)
     # The user authorized more rounds: base, spec, cap and the Claude session stay.

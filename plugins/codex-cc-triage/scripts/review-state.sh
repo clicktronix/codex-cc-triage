@@ -8,7 +8,7 @@
 # abort <thread> <dispatch-failure|timeout|tool-failure> <claim-token>
 # stop <thread> <cap|divergence> [claim-token]
 # check <thread>
-# renew <thread> --by <who>
+# renew <thread> --by <who> [--rounds 1..cap]
 # reset <thread>
 set -u
 umask 077
@@ -22,7 +22,7 @@ PYTHON_BIN="${CODEX_CC_TRIAGE_PYTHON_BIN:-python3}"
 
 die() { code="$1"; shift; echo "codex-cc-triage: $*" >&2; exit "$code"; }
 usage() {
-  die 2 "usage: review-state.sh begin <thread> --base <ref> --spec <path> [--cap 1..7] | mode|header|advisory-check <thread> | preflight <thread> <mode> <base-sha> <fingerprint> (prompt on stdin) | record <thread> <foreground|background> [claim-token] | abort <thread> <dispatch-failure|timeout|tool-failure> <claim-token> | stop <thread> <cap|divergence> [claim-token] | check <thread> | renew <thread> --by <who> | reset <thread>"
+  die 2 "usage: review-state.sh begin <thread> --base <ref> --spec <path> [--cap 1..7] | mode|header|advisory-check <thread> | preflight <thread> <mode> <base-sha> <fingerprint> (prompt on stdin) | record <thread> <foreground|background> [claim-token] | abort <thread> <dispatch-failure|timeout|tool-failure> <claim-token> | stop <thread> <cap|divergence> [claim-token] | check <thread> | renew <thread> --by <who> [--rounds 1..cap] | reset <thread>"
 }
 
 VERB="${1:-}"; THREAD="${2:-}"
@@ -331,6 +331,41 @@ publish_claim() { # The journal is complete; publishing it again yields the same
   rm "$PREPARED" || die 7 "cannot finish claim publication"
   echo "PENDING head=$HEAD_SHA tree=$TREE_SHA fingerprint=$FP claim=$token attempt=$attempt/$CAP"
 }
+assert_approval_current() { # The recorded approval covers the current clean candidate, or die.
+  [ -f "$CANDIDATE" ] && [ -f "$REVIEW_STATE" ] && [ -f "$APPROVED" ] \
+    || die 10 "NO_APPROVAL"
+  cmp -s "$REVIEW_STATE" "$APPROVED" \
+    || die 10 "NO_APPROVAL: incomplete approval publication"
+  [ "$(field "$REVIEW_STATE" status)" = APPROVED ] \
+    && [ "$(field "$APPROVED" verdict)" = APPROVE ] \
+    && [ "$(field "$APPROVED" gate_eligible)" = true ] \
+    && [ "$(field "$APPROVED" mode)" = foreground ] \
+    && [ -n "$(field "$APPROVED" base_sha)" ] \
+    && [ -n "$(field "$APPROVED" spec_path)" ] \
+    && [ -n "$(field "$APPROVED" claim_token)" ] \
+    && [ "$(field "$APPROVED" claim_token)" = "$(field "$CANDIDATE" claim_token)" ] \
+    && [ "$(field "$APPROVED" head)" = "$(field "$CANDIDATE" head)" ] \
+    && [ "$(field "$APPROVED" tree)" = "$(field "$CANDIDATE" tree)" ] \
+    && [ "$(field "$APPROVED" fingerprint)" = "$(field "$CANDIDATE" fingerprint)" ] \
+    && [ "$(field "$APPROVED" base_sha)" = "$(field "$CANDIDATE" base_sha)" ] \
+    && [ "$(field "$APPROVED" spec_path)" = "$(field "$CANDIDATE" spec_path)" ] \
+    || die 10 "NO_APPROVAL"
+  [ "$(review_round)" = "$(field "$APPROVED" round)" ] \
+    && [ "$(cat "$STATE_DIR/$THREAD.last-base" 2>/dev/null)" = "$(field "$APPROVED" base_sha)" ] \
+    || die 10 "NO_APPROVAL: newer dispatch or missing actual base"
+  clean_candidate || die 11 "STALE: candidate is dirty"
+  HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"
+  FP="$(fingerprint)"
+  [ "$HEAD_SHA" = "$(field "$APPROVED" head)" ] \
+    && [ "$TREE_SHA" = "$(field "$APPROVED" tree)" ] \
+    && [ "$FP" = "$(field "$APPROVED" fingerprint)" ] \
+    || die 11 "STALE: approval belongs to another candidate"
+}
+can_renew() {
+  case "$STATUS" in CAP_REACHED) return 0 ;; PENDING|DIVERGED) return 1 ;; esac
+  valid_decimal "$ATTEMPTS" 7 && [ "$ATTEMPTS" -ge "$LOOP_CAP" ] || return 1
+  [ "$STATUS" != APPROVED ] || ! (assert_approval_current) >/dev/null 2>&1
+}
 assert_claim() {
   provided="$1"; expected="$(field "$CANDIDATE" claim_token)"
   case "$expected" in ''|*[!0-9a-f]*) invalid_claim ;; esac
@@ -484,6 +519,8 @@ case "$VERB" in
     [ "$CURRENT_ROUND" -ge "$LOOP_START" ] \
       || die 7 "required review round counter moved backwards"
     if [ "$ATTEMPTS" -ge "$CAP" ]; then
+      [ "$STATUS" != APPROVED ] \
+        || die 10 "CAP_REACHED: required review already claimed $CAP attempt(s); the recorded approval is kept"
       [ -f "$CANDIDATE" ] \
         && write_state CAP_REACHED NONE false foreground "$HEAD_SHA" "$TREE_SHA" "$FP" "$CURRENT_ROUND" cap
       die 10 "CAP_REACHED: required review already claimed $CAP attempt(s)"
@@ -650,52 +687,39 @@ case "$VERB" in
   check)
     [ "$#" -eq 2 ] || usage
     assert_no_live_dispatch
-    [ -f "$CANDIDATE" ] && [ -f "$REVIEW_STATE" ] && [ -f "$APPROVED" ] \
-      || die 10 "NO_APPROVAL"
-    cmp -s "$REVIEW_STATE" "$APPROVED" \
-      || die 10 "NO_APPROVAL: incomplete approval publication"
-    [ "$(field "$REVIEW_STATE" status)" = APPROVED ] \
-      && [ "$(field "$APPROVED" verdict)" = APPROVE ] \
-      && [ "$(field "$APPROVED" gate_eligible)" = true ] \
-      && [ "$(field "$APPROVED" mode)" = foreground ] \
-      && [ -n "$(field "$APPROVED" base_sha)" ] \
-      && [ -n "$(field "$APPROVED" spec_path)" ] \
-      && [ -n "$(field "$APPROVED" claim_token)" ] \
-      && [ "$(field "$APPROVED" claim_token)" = "$(field "$CANDIDATE" claim_token)" ] \
-      && [ "$(field "$APPROVED" head)" = "$(field "$CANDIDATE" head)" ] \
-      && [ "$(field "$APPROVED" tree)" = "$(field "$CANDIDATE" tree)" ] \
-      && [ "$(field "$APPROVED" fingerprint)" = "$(field "$CANDIDATE" fingerprint)" ] \
-      && [ "$(field "$APPROVED" base_sha)" = "$(field "$CANDIDATE" base_sha)" ] \
-      && [ "$(field "$APPROVED" spec_path)" = "$(field "$CANDIDATE" spec_path)" ] \
-      || die 10 "NO_APPROVAL"
-    [ "$(review_round)" = "$(field "$APPROVED" round)" ] \
-      && [ "$(cat "$STATE_DIR/$THREAD.last-base" 2>/dev/null)" = "$(field "$APPROVED" base_sha)" ] \
-      || die 10 "NO_APPROVAL: newer dispatch or missing actual base"
-    clean_candidate || die 11 "STALE: candidate is dirty"
-    HEAD_SHA="$(head_sha 2>/dev/null || true)"; TREE_SHA="$(tree_sha 2>/dev/null || true)"
-    FP="$(fingerprint)"
-    [ "$HEAD_SHA" = "$(field "$APPROVED" head)" ] \
-      && [ "$TREE_SHA" = "$(field "$APPROVED" tree)" ] \
-      && [ "$FP" = "$(field "$APPROVED" fingerprint)" ] \
-      || die 11 "STALE: approval belongs to another candidate"
+    assert_approval_current
     echo "CODEX_CC_REQUIRED_REVIEW APPROVE thread=$THREAD head=$HEAD_SHA tree=$TREE_SHA fingerprint=$FP base_sha=$(field "$APPROVED" base_sha) spec_path=$(field "$APPROVED" spec_path)"
     ;;
   renew)
-    # The owner authorized more rounds: base, spec, cap and the Claude session stay.
-    [ "$#" -eq 4 ] && [ "$3" = --by ] || usage
-    case "$4" in ''|*[[:cntrl:]]*) die 2 "--by needs a single-line owner" ;; esac
+    # The user authorized more rounds: base, spec, cap and the Claude session stay.
+    shift 2; BY=""; ROUNDS=""
+    while [ "$#" -gt 0 ]; do
+      [ "$#" -ge 2 ] && [ -n "$2" ] || usage
+      case "$1" in
+        --by) [ -z "$BY" ] || die 2 "duplicate --by"; BY="$2" ;;
+        --rounds) [ -z "$ROUNDS" ] || die 2 "duplicate --rounds"; ROUNDS="$2" ;;
+        *) usage ;;
+      esac
+      shift 2
+    done
+    [ -n "$BY" ] || usage
+    case "$BY" in *[[:cntrl:]]*) die 2 "--by needs a single-line name" ;; esac
+    case "$ROUNDS" in ''|[1-7]) ;; *) die 2 "--rounds must be 1 up to the pinned cap" ;; esac
     assert_no_live_dispatch
     [ -f "$LOOP_STATE" ] || die 10 "INVALID_CLAIM_STATE: no review loop to renew"
     STATUS="$(field "$REVIEW_STATE" status)"
-    [ "$STATUS" = CAP_REACHED ] \
-      || die 10 "RENEW_REFUSED: renew follows CAP_REACHED; the thread is ${STATUS:-without a status}"
     LOOP_BASE="$(field "$LOOP_STATE" base_sha)"; LOOP_SPEC="$(field "$LOOP_STATE" spec_path)"
-    LOOP_CAP="$(field "$LOOP_STATE" cap)"; ROUND_NOW="$(review_round)"
+    LOOP_CAP="$(field "$LOOP_STATE" cap)"; ATTEMPTS="$(field "$LOOP_STATE" attempts)"; ROUND_NOW="$(review_round)"
     [ -n "$LOOP_BASE" ] && [ -n "$LOOP_SPEC" ] && case "$LOOP_CAP" in [1-7]) true ;; *) false ;; esac \
       || die 7 "invalid required review loop contract"
-    write_loop_state "$LOOP_BASE" "$LOOP_SPEC" "$LOOP_CAP" "$ROUND_NOW" 0 "$4"
+    can_renew \
+      || die 10 "RENEW_REFUSED: renew needs a used-up cap and no approval of this candidate; the thread is ${STATUS:-without a status}"
+    ROUNDS="${ROUNDS:-$LOOP_CAP}"
+    [ "$ROUNDS" -le "$LOOP_CAP" ] || die 2 "--rounds must be 1 up to the pinned cap ($LOOP_CAP)"
+    ATTEMPTS=$((LOOP_CAP - ROUNDS))
+    write_loop_state "$LOOP_BASE" "$LOOP_SPEC" "$LOOP_CAP" "$ROUND_NOW" "$ATTEMPTS" "$BY"
     write_state RENEWED NONE false foreground "$(head_sha 2>/dev/null || true)" "$(tree_sha 2>/dev/null || true)" "" "$ROUND_NOW" renewed
-    echo "RENEWED thread=$THREAD attempts=0/$LOOP_CAP authorized_by=$4"
+    echo "RENEWED thread=$THREAD attempts=$ATTEMPTS/$LOOP_CAP authorized_by=$BY"
     ;;
   reset)
     [ "$#" -eq 2 ] || usage

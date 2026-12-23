@@ -114,7 +114,7 @@ forbid() { # description, then grep arguments; any match or a grep error fails
 shipped=("$ROOT/README.md" "$ROOT/plugins/codex-cc-triage/skills" "$ROOT/plugins/codex-cc-triage/.codex-plugin")
 forbid "payment wording in shipped text" -rnwi -e paid -e budget -e grant -e grants -e granted "${shipped[@]}"
 forbid "removed accounting flags or undefined recipe variables in shipped text" -rnF \
-  -e 'State the ceiling' -e '--grant' -e '--rounds' -e '--integration' -e NO_FINDINGS \
+  -e 'State the ceiling' -e '--grant' -e '--integration' -e NO_FINDINGS \
   -e '$plugin_root' -e '$prompt_file' "${shipped[@]}"
 echo "PASS shipped text counts rounds and uses runnable recipes"
 

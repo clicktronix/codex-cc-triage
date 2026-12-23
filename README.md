@@ -35,7 +35,7 @@ A persistent advisory call resumes the same Claude session. Use `--once` for a s
 
 ## Required review and evidence
 
-A new required review allows seven rounds; `--cap 1..7` sets fewer. A thread keeps its pinned base, spec and cap, including a thread started by 0.7.x. Each `begin` claims one round, and an abort before any result returns it. At `CAP_REACHED`, once the owner authorizes more rounds, `review-state.sh renew "$thread" --by "$owner"` resets the count on the same thread and Claude session.
+A new required review allows seven rounds; `--cap 1..7` sets fewer. A thread keeps its pinned base, spec and cap. Each `begin` claims one round, and an abort before any result returns it. At `CAP_REACHED` more rounds need the user's authorization and `review-state.sh renew`.
 
 Record the foreground result against its claim **before editing or committing**. The driver checks the actual comparison base, clean candidate, tree, fingerprint, spec, prompt and round. Only a current approval produces `CODEX_CC_REQUIRED_REVIEW APPROVE`. A reviewer timeout, a response stopped by the dollar cap or an unresolved finding leaves delivery pending. See [the exact protocol](plugins/codex-cc-triage/skills/claude-review/references/required-review.md) and [recovery](plugins/codex-cc-triage/skills/claude-thread/SKILL.md#recovery).
 
@@ -68,13 +68,13 @@ Another tool can drive a required review through `plugins/codex-cc-triage/script
 
 | Verb | Result |
 | --- | --- |
-| `begin <thread> --base <ref> --spec <path> [--cap 1..7]` | Claims a round: `PENDING head=<sha> tree=<sha> fingerprint=<sha256> claim=<token> attempt=<n>/<cap>` |
+| `begin <thread> --base <ref> --spec <path> [--cap 1..7]` | Claims a round: `PENDING head=<sha> tree=<sha> fingerprint=<sha256> claim=<token> attempt=<n>/<cap>`. A refusal at the cap keeps a recorded approval |
 | `header <thread>` | The four scope lines that open the review request |
 | `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval |
 | `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round that produced no result; exits 10 with `ABORTED` |
 | `stop <thread> cap\|divergence <claim>` | Ends a pending round without approval; exits 10 |
 | `check <thread>` | The marker, while the approval covers the clean `HEAD` |
-| `renew <thread> --by <who>` | After `CAP_REACHED`, resets the round count on the same thread |
+| `renew <thread> --by <who> [--rounds 1..cap]` | Once the cap is used up and no approval covers `HEAD`, allows that many more rounds on the same thread, the whole cap by default: `RENEWED thread=<thread> attempts=<used>/<cap> authorized_by=<who>` |
 | `mode <thread>` | `required` or `advisory` |
 
 The request goes to `scripts/claude-thread.sh dispatch review <thread> <base>` on stdin and must start with the `header` lines.

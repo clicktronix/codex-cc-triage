@@ -392,6 +392,36 @@ class ProductIntegrity(unittest.TestCase):
         self.assertEqual(self.gate('check','review').returncode,0)
         self.assertEqual((self.sd/'review.review-loop').read_bytes(),loop)
 
+    def test_cap_refusal_keeps_the_approval_until_the_candidate_changes(self):
+        self.assertEqual(self.launch_and_record(self.claim('--cap', '1'), 'APPROVE').returncode, 0)
+        marker = self.gate('check', 'review').stdout
+        again = self.gate('begin', 'review', '--base', self.base, '--spec', 'spec.md')
+        self.assertEqual(again.returncode, 10, again.stdout)
+        self.assertIn('CAP_REACHED', again.stderr)
+        self.assertEqual(self.gate('check', 'review').stdout, marker)
+        covered = self.gate('renew', 'review', '--by', 'user')
+        self.assertEqual(covered.returncode, 10, covered.stdout)
+        self.assertIn('RENEW_REFUSED', covered.stderr)
+        self.assertEqual(self.gate('check', 'review').stdout, marker)
+        (self.repo/'subject.py').write_text('VALUE = 1\n# note\n'); self.git('commit', '-qam', 'outdate the approval')
+        self.assertIn('CAP_REACHED', self.gate('begin', 'review', '--base', self.base, '--spec', 'spec.md').stderr)
+        renewed = self.gate('renew', 'review', '--by', 'user')
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        self.assertEqual(self.launch_and_record(self.claim(), 'APPROVE').returncode, 0)
+
+    def test_renew_grants_only_the_authorized_rounds(self):
+        changes = 'subject.py:1 fix\nREQUEST_CHANGES'
+        for _ in range(3):
+            result = self.launch_and_record(self.claim('--cap', '3'), changes)
+        self.assertIn('CAP_REACHED', result.stderr)
+        for bad in (('--rounds', '0'), ('--rounds', '4'), ('--rounds', 'x'), ('--rounds',), ('--rounds', '1', '--rounds', '2')):
+            self.assertEqual(self.gate('renew', 'review', '--by', 'user', *bad).returncode, 2, bad)
+        self.assertEqual(self.gate('renew', 'review', '--rounds', '1').returncode, 2)
+        renewed = self.gate('renew', 'review', '--by', 'user', '--rounds', '2')
+        self.assertEqual(renewed.stdout, 'RENEWED thread=review attempts=1/3 authorized_by=user\n', renewed.stderr)
+        self.assertNotIn('CAP_REACHED', self.launch_and_record(self.claim(), changes).stderr)
+        self.assertIn('CAP_REACHED', self.launch_and_record(self.claim(), changes).stderr)
+
     def test_mutating_reviewer_never_publishes_a_completed_result(self):
         claim=self.begin()
         self.env.update(FAKE_CLAUDE_MUTATE='1',FAKE_CLAUDE_PROJECT_DIR=str(self.repo))

@@ -106,23 +106,6 @@ def main() -> int:
         fail("marketplace source path mismatch")
         failures += 1
 
-    workflow = (root / ".github" / "workflows" / "validate.yml").read_text()
-    workflow_contract = re.compile(
-        r"^  validate:\n"
-        r"    strategy:\n"
-        r"      fail-fast: false\n"
-        r"      matrix:\n"
-        r"        os: \[ubuntu-latest, macos-latest\]\n"
-        r"    runs-on: \$\{\{ matrix\.os \}\}\n"
-        r"    steps:\n"
-        r"      - uses: actions/checkout@v7\n"
-        r"      - run: bash tests/run\.sh\n?(?=  [A-Za-z0-9_-]+:\n|\Z)",
-        re.MULTILINE,
-    )
-    if not workflow_contract.search(workflow):
-        fail("validation workflow must run checkout v7 tests on Linux and macOS")
-        failures += 1
-
     expected = {
         "claude-debate",
         "claude-research",

@@ -13,6 +13,7 @@ from pathlib import Path
 
 DEFAULT_CONTEXT_LIMIT = 5 * 1024 * 1024
 DEFAULT_FILE_LIMIT = 1024 * 1024
+EXIT_NO_CHANGES = 3
 
 
 class GitError(RuntimeError):
@@ -21,7 +22,7 @@ class GitError(RuntimeError):
 
 def git(root: Path, *args: str, check: bool = True) -> bytes:
     result = subprocess.run(
-        ["git", "-C", str(root), *args],
+        ["git", "-C", str(root), "-c", "core.quotePath=false", *args],
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -48,88 +49,59 @@ def pathspecs(state_rel: str) -> tuple[str, ...]:
     return (".", f":(exclude){state_rel}", f":(exclude){state_rel}/**")
 
 
-def worktree_diff(root: Path, state_rel: str, *, binary: bool) -> bytes:
-    options = ["--no-ext-diff"]
-    if binary:
-        options.append("--binary")
-    else:
-        options.append("--find-renames")
+def diff(root: Path, state_rel: str, *options: str) -> bytes:
+    # Submodule and colour settings of the repository must not change what the reviewer sees.
+    return git(
+        root,
+        "diff",
+        "--no-ext-diff",
+        "--no-color",
+        "--ignore-submodules=none",
+        *options,
+        "--",
+        *pathspecs(state_rel),
+    )
 
-    if has_head(root):
-        return git(root, "diff", *options, "HEAD", "--", *pathspecs(state_rel))
 
-    staged = git(root, "diff", *options, "--cached", "--", *pathspecs(state_rel))
-    unstaged = git(root, "diff", *options, "--", *pathspecs(state_rel))
-    return staged + unstaged
+def status(root: Path, state_rel: str) -> bytes:
+    return git(
+        root,
+        "-c",
+        "color.status=false",
+        "status",
+        "--short",
+        "-uall",
+        "--ignore-submodules=none",
+        "--",
+        *pathspecs(state_rel),
+    )
 
 
-def staged_and_unstaged_diffs(root: Path, state_rel: str) -> tuple[bytes, bytes]:
-    specs = pathspecs(state_rel)
-    if has_head(root):
-        staged = git(
-            root, "diff", "--no-ext-diff", "--binary", "--cached", "HEAD", "--", *specs
-        )
-    else:
-        staged = git(
-            root, "diff", "--no-ext-diff", "--binary", "--cached", "--", *specs
-        )
-    unstaged = git(root, "diff", "--no-ext-diff", "--binary", "--", *specs)
-    return staged, unstaged
+def staged_and_unstaged_diffs(
+    root: Path, state_rel: str, *options: str
+) -> tuple[bytes, bytes]:
+    return diff(root, state_rel, *options, "--cached"), diff(root, state_rel, *options)
 
 
 def review_diff(
     root: Path, state_rel: str, base_ref: str | None
 ) -> tuple[str, bytes, bytes]:
     if not has_head(root):
-        inventory = git(root, "status", "--short", "-uall", "--", *pathspecs(state_rel))
-        return "(unborn)", inventory, worktree_diff(root, state_rel, binary=False)
+        staged, unstaged = staged_and_unstaged_diffs(root, state_rel, "--find-renames")
+        return "(unborn)", status(root, state_rel), staged + unstaged
 
-    if not base_ref:
-        inventory = git(
-            root,
-            "diff",
-            "--no-ext-diff",
-            "--name-status",
-            "--find-renames",
-            "HEAD",
-            "--",
-            *pathspecs(state_rel),
-        )
-        diff = git(
-            root,
-            "diff",
-            "--no-ext-diff",
-            "--find-renames",
-            "HEAD",
-            "--",
-            *pathspecs(state_rel),
-        )
-        return "HEAD", inventory, diff
-
-    if base_ref.startswith("-"):
-        raise ValueError("base ref must not start with '-'")
-    git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
-    merge_base = git(root, "merge-base", base_ref, "HEAD").decode().strip()
-    inventory = git(
-        root,
-        "diff",
-        "--no-ext-diff",
-        "--name-status",
-        "--find-renames",
-        merge_base,
-        "--",
-        *pathspecs(state_rel),
+    comparison = base = "HEAD"
+    if base_ref:
+        if base_ref.startswith("-"):
+            raise ValueError("base ref must not start with '-'")
+        git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
+        base = git(root, "merge-base", base_ref, "HEAD").decode().strip()
+        comparison = f"{base_ref} (merge-base {base})"
+    return (
+        comparison,
+        diff(root, state_rel, "--name-status", "--find-renames", base),
+        diff(root, state_rel, "--find-renames", base),
     )
-    diff = git(
-        root,
-        "diff",
-        "--no-ext-diff",
-        "--find-renames",
-        merge_base,
-        "--",
-        *pathspecs(state_rel),
-    )
-    return f"{base_ref} (merge-base {merge_base})", inventory, diff
 
 
 def untracked_paths(root: Path, state_rel: str) -> list[Path]:
@@ -171,11 +143,8 @@ def fingerprint(root: Path, state_rel: str) -> str:
         git(root, "rev-parse", "--verify", "HEAD^{commit}", check=False).strip()
         or b"(unborn)"
     )
-    branch = (
-        git(root, "symbolic-ref", "-q", "HEAD", check=False).strip() or b"(detached)"
-    )
-    staged, unstaged = staged_and_unstaged_diffs(root, state_rel)
-    digest.update(b"head\0" + head + b"\0branch\0" + branch + b"\0")
+    staged, unstaged = staged_and_unstaged_diffs(root, state_rel, "--binary")
+    digest.update(b"head\0" + head + b"\0")
     digest.update(b"staged\0" + staged + b"\0unstaged\0" + unstaged + b"\0")
     for relative in untracked_paths(root, state_rel):
         hash_path(digest, root, relative)
@@ -216,9 +185,10 @@ def build_context(
     base_ref: str | None,
     context_limit: int,
     file_limit: int,
-) -> str:
-    resolved_base, inventory, diff = review_diff(root, state_rel, base_ref)
-    status_output = git(root, "status", "--short", "-uall", "--", *pathspecs(state_rel))
+) -> tuple[str, bool]:
+    """Write the context; return the comparison and whether it holds any change."""
+    resolved_base, inventory, patch = review_diff(root, state_rel, base_ref)
+    status_output = status(root, state_rel)
     writer = BoundedWriter(output, context_limit)
     try:
         writer.write(b"# codex-cc-triage review context\n\n")
@@ -231,17 +201,17 @@ def build_context(
         writer.write(b"## git status\n\n```text\n")
         writer.write(status_output or b"(clean)\n")
         writer.write(b"```\n\n## diff\n\n```diff\n")
-        writer.write(diff or b"(no tracked diff)\n")
+        writer.write(patch or b"(no tracked diff)\n")
         writer.write(b"```\n")
 
         # A net base-to-worktree diff can erase a staged change that the
         # worktree reverses. Preserve both layers only when partial staging exists.
-        staged, unstaged = staged_and_unstaged_diffs(root, state_rel)
+        staged, unstaged = staged_and_unstaged_diffs(root, state_rel, "--binary")
         if staged and unstaged:
-            for label, patch in [("staged: HEAD to index", staged),
+            for label, layer in [("staged: HEAD to index", staged),
                                  ("unstaged: index to worktree", unstaged)]:
                 writer.write(f"\n## {label}\n\n```diff\n".encode())
-                writer.write(patch)
+                writer.write(layer)
                 writer.write(b"```\n")
 
         untracked = untracked_paths(root, state_rel)
@@ -285,7 +255,7 @@ def build_context(
             f"review context exceeds {context_limit} bytes; split the change or raise "
             "CODEX_CC_TRIAGE_CONTEXT_LIMIT"
         )
-    return resolved_base
+    return resolved_base, bool(inventory or status_output)
 
 
 def parse_args() -> argparse.Namespace:
@@ -298,14 +268,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--context-limit",
         type=int,
-        default=int(
-            os.environ.get("CODEX_CC_TRIAGE_CONTEXT_LIMIT", DEFAULT_CONTEXT_LIMIT)
-        ),
+        default=os.environ.get("CODEX_CC_TRIAGE_CONTEXT_LIMIT") or DEFAULT_CONTEXT_LIMIT,
     )
     parser.add_argument(
         "--file-limit",
         type=int,
-        default=int(os.environ.get("CODEX_CC_TRIAGE_FILE_LIMIT", DEFAULT_FILE_LIMIT)),
+        default=os.environ.get("CODEX_CC_TRIAGE_FILE_LIMIT") or DEFAULT_FILE_LIMIT,
     )
     return parser.parse_args()
 
@@ -321,7 +289,7 @@ def main() -> int:
             raise ValueError("--output is required for context")
         if args.context_limit <= 0 or args.file_limit <= 0:
             raise ValueError("context and file limits must be positive")
-        comparison = build_context(
+        comparison, changed = build_context(
             root,
             args.state_rel,
             args.output,
@@ -330,7 +298,7 @@ def main() -> int:
             args.file_limit,
         )
         print(comparison)
-        return 0
+        return 0 if changed else EXIT_NO_CHANGES
     except (GitError, OSError, ValueError) as error:
         print(f"codex-cc-triage: {error}", file=sys.stderr)
         return 1

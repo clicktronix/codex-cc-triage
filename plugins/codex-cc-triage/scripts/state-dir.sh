@@ -25,31 +25,7 @@ GIT_ROOT="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null)" || GIT_ROOT="
 [ -z "$GIT_ROOT" ] || ROOT="$GIT_ROOT"
 cd "$ROOT" || exit 7
 
-assert_single_link() {
-  codex_cc_lock_assert_single_link "$1" \
-    || { echo "refusing unsafe or multiply-linked state: $1" >&2; exit 7; }
-}
-assert_regular_or_missing() {
-  inspected="$1"; label="$2"
-  [ ! -L "$inspected" ] || { echo "$label is unsafe" >&2; exit 7; }
-  [ ! -e "$inspected" ] && return 0
-  if [ ! -f "$inspected" ]; then
-    [ ! -e "$inspected" ] && return 0
-    echo "$label is unsafe" >&2
-    exit 7
-  fi
-  assert_single_link "$inspected"
-}
-assert_directory_or_missing() {
-  inspected="$1"; label="$2"
-  [ ! -L "$inspected" ] || { echo "$label is unsafe" >&2; exit 7; }
-  [ ! -e "$inspected" ] && return 0
-  [ -d "$inspected" ] || {
-    [ ! -e "$inspected" ] && return 0
-    echo "$label is not a directory" >&2
-    exit 7
-  }
-}
+die() { local code="$1"; shift; echo "codex-cc-triage: $*" >&2; exit "$code"; }
 
 if [ -n "${CODEX_CC_TRIAGE_STATE_DIR:-}" ]; then
   case "$CODEX_CC_TRIAGE_STATE_DIR" in
@@ -57,17 +33,12 @@ if [ -n "${CODEX_CC_TRIAGE_STATE_DIR:-}" ]; then
     *)  STATE_DIR="$ROOT/$CODEX_CC_TRIAGE_STATE_DIR" ;;
   esac
   STATE_PARENT="$(dirname -- "$STATE_DIR")"
-  [ ! -L "$STATE_PARENT" ] || { echo "refusing symlinked state parent" >&2; exit 7; }
-  [ ! -L "$STATE_DIR" ] || { echo "refusing symlinked state directory" >&2; exit 7; }
-  [ ! -e "$STATE_DIR" ] || [ -d "$STATE_DIR" ] \
-    || { echo "state path is not a directory" >&2; exit 7; }
+  [ ! -L "$STATE_PARENT" ] || die 7 "refusing symlinked state parent: $STATE_PARENT"
+  assert_directory_or_missing "$STATE_DIR" "state directory"
   if ! $READ_ONLY; then
     mkdir -p "$STATE_DIR" || exit 7
     IGNORE_FILE="$STATE_DIR/.gitignore"
-    [ ! -L "$IGNORE_FILE" ] || { echo "refusing symlinked state ignore file" >&2; exit 7; }
-    [ ! -e "$IGNORE_FILE" ] || [ -f "$IGNORE_FILE" ] \
-      || { echo "state ignore path is not a regular file" >&2; exit 7; }
-    [ ! -e "$IGNORE_FILE" ] || assert_single_link "$IGNORE_FILE"
+    assert_regular_or_missing "$IGNORE_FILE" "state ignore file"
     if ! grep -qxF '*' "$IGNORE_FILE" 2>/dev/null; then
       IGNORE_TMP="$(mktemp "$IGNORE_FILE.tmp.XXXXXX")" || exit 7
       printf '*\n' > "$IGNORE_TMP" && mv -f "$IGNORE_TMP" "$IGNORE_FILE" \
@@ -103,224 +74,7 @@ if ! COMMON_DIR="$(cd "$COMMON_DIR" 2>/dev/null && pwd -P)" || [ -z "$COMMON_DIR
   exit 7
 fi
 STATE_DIR="$COMMON_DIR/codex-cc-triage/threads"
-PARENT="$COMMON_DIR/codex-cc-triage"
-MIGRATION_DIR="$PARENT/migrations"
-MIGRATION_KEY="$(printf '%s\n' "$ROOT" | git hash-object --stdin 2>/dev/null)" || exit 7
-[ -n "$MIGRATION_KEY" ] || { echo "cannot identify legacy state source" >&2; exit 7; }
-MIGRATION_MARKER="$MIGRATION_DIR/$MIGRATION_KEY.state-v1"
-LEGACY_PARENT="$ROOT/.agent-state"
-LEGACY_DIR="$LEGACY_PARENT/codex-cc-triage"
-[ ! -L "$LEGACY_PARENT" ] || {
-  echo "refusing symlinked legacy state parent" >&2
-  exit 7
-}
-[ ! -e "$LEGACY_PARENT" ] || [ -d "$LEGACY_PARENT" ] || {
-  echo "legacy state parent is not a directory" >&2
-  exit 7
-}
-[ ! -L "$LEGACY_DIR" ] || {
-  echo "refusing symlinked legacy state directory" >&2
-  exit 7
-}
-if [ -d "$LEGACY_DIR" ]; then
-  LEGACY_PHYSICAL="$(cd "$LEGACY_DIR" 2>/dev/null && pwd -P)" || exit 7
-  [ "$LEGACY_PHYSICAL" = "$LEGACY_DIR" ] || {
-    echo "legacy state resolves outside its repository path" >&2
-    exit 7
-  }
-fi
-assert_migration_marker_safe() {
-  [ ! -L "$PARENT" ] || { echo "refusing symlinked state parent" >&2; exit 7; }
-  [ ! -e "$PARENT" ] || [ -d "$PARENT" ] \
-    || { echo "state parent is not a directory" >&2; exit 7; }
-  [ ! -L "$MIGRATION_DIR" ] || { echo "refusing symlinked migration marker directory" >&2; exit 7; }
-  [ ! -e "$MIGRATION_DIR" ] || [ -d "$MIGRATION_DIR" ] \
-    || { echo "migration marker path is not a directory" >&2; exit 7; }
-  [ ! -L "$MIGRATION_MARKER" ] || { echo "refusing symlinked state migration marker" >&2; exit 7; }
-  [ ! -e "$MIGRATION_MARKER" ] || [ -f "$MIGRATION_MARKER" ] \
-    || { echo "state migration marker is not a regular file" >&2; exit 7; }
-  [ ! -e "$MIGRATION_MARKER" ] || assert_single_link "$MIGRATION_MARKER"
-}
-migration_complete() {
-  assert_migration_marker_safe
-  [ -f "$MIGRATION_MARKER" ] || return 1
-  [ "$(cat "$MIGRATION_MARKER" 2>/dev/null)" = "legacy_dir=$LEGACY_DIR" ] \
-    || { echo "state migration marker does not match its legacy source" >&2; exit 7; }
-}
-preflight_legacy_state() {
-  migration_complete && return 0
-  [ -d "$LEGACY_DIR" ] && [ "$LEGACY_DIR" != "$STATE_DIR" ] || return 0
-  for src in "$LEGACY_DIR"/* "$LEGACY_DIR"/.[!.]* "$LEGACY_DIR"/..?*; do
-    [ -e "$src" ] || [ -L "$src" ] || continue
-    name="${src##*/}"
-    case "$name" in
-      .gitignore|.reclaim.guard|*.context.md|*.active|*.active-reclaim|*.review-lock|*.review-lock-reclaim|*.tmp.*) continue ;;
-    esac
-    if [ -L "$src" ]; then
-      echo "state-dir.sh: refused symlinked legacy state at $src" >&2
-      return 7
-    fi
-    [ -f "$src" ] \
-      || { echo "state-dir.sh: legacy state is not a regular file: $src" >&2; return 7; }
-    assert_single_link "$src"
-    dest="$STATE_DIR/$name"
-    [ ! -L "$dest" ] \
-      || { echo "state-dir.sh: refused symlinked shared state at $dest" >&2; return 7; }
-    if [ -e "$dest" ]; then
-      [ -f "$dest" ] || { echo "state-dir.sh: shared state is not a regular file: $dest" >&2; return 7; }
-      assert_single_link "$dest"
-      if [ -f "$src" ] && [ -f "$dest" ] && cmp -s "$src" "$dest"; then
-        continue
-      fi
-      echo "state-dir.sh: conflicting legacy state at $src" >&2
-      return 7
-    fi
-  done
-}
-
-if $READ_ONLY; then
-  if migration_complete; then
-    [ -d "$STATE_DIR" ] || { echo "migrated state directory is missing" >&2; exit 7; }
-    printf '%s\n' "$STATE_DIR"
-    exit 0
-  fi
-  preflight_legacy_state || exit $?
-  if [ -d "$STATE_DIR" ]; then
-    printf '%s\n' "$STATE_DIR"
-  elif [ -d "$LEGACY_DIR" ]; then
-    # Read compatibility before the first mutating command performs migration.
-    printf '%s\n' "$LEGACY_DIR"
-  else
-    printf '%s\n' "$STATE_DIR"
-  fi
-  exit 0
-fi
-
-# A completed migration is final, so routine calls never contend for its lock.
-if migration_complete; then
-  [ -d "$STATE_DIR" ] || { echo "migrated state directory is missing" >&2; exit 7; }
-  printf '%s\n' "$STATE_DIR"
-  exit 0
-fi
-mkdir -p "$PARENT" || exit 1
-[ ! -L "$STATE_DIR" ] || { echo "refusing symlinked thread directory" >&2; exit 7; }
-LOCK="$PARENT/migration.lock"
-RECLAIM_LOCK="$PARENT/migration-reclaim.lock"
-assert_lock_safe() {
-  lock_path="$1"
-  assert_directory_or_missing "$lock_path" "state-dir.sh: lock"
-  assert_regular_or_missing "$lock_path/owner" "state-dir.sh: lock owner"
-}
-remove_owned_lock() {
-  codex_cc_lock_release_owned "$1" owner "$$"
-}
-cleanup_migration_locks() {
-  remove_owned_lock "$RECLAIM_LOCK"
-  remove_owned_lock "$LOCK"
-}
-lock_is_stale() {
-  codex_cc_lock_is_stale "$1" owner
-}
-acquire_reclaim_lock() {
-  local rc
-  codex_cc_lock_acquire_reclaim "$RECLAIM_LOCK" owner "$$" 100
-  rc=$?
-  if [ "$rc" -eq 7 ]; then
-    echo "state-dir.sh: unsafe migration reclaim lock" >&2
-    exit 7
-  fi
-  return "$rc"
-}
-trap cleanup_migration_locks EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-i=0
-while :; do
-  assert_lock_safe "$LOCK"
-  assert_lock_safe "$RECLAIM_LOCK"
-  if mkdir "$LOCK" 2>/dev/null; then
-    # Only the caller that reads back its own PID owns the lock. One that finds
-    # another owner in the directory it just created waits like any contender.
-    if (set -C; printf '%s\n' "$$" > "$LOCK/owner") 2>/dev/null \
-        && [ "$(cat "$LOCK/owner" 2>/dev/null)" = "$$" ]; then
-      break
-    fi
-  elif acquire_reclaim_lock; then
-    # Re-sample only while holding the separate reclamation guard. This keeps
-    # a contender from acting on the generation another process replaced.
-    assert_lock_safe "$LOCK"
-    reclaim=false
-    if [ -d "$LOCK" ]; then
-      lock_is_stale "$LOCK" && reclaim=true
-      if $reclaim; then
-        owner="$(cat "$LOCK/owner" 2>/dev/null)"
-        [ "$(cat "$RECLAIM_LOCK/owner" 2>/dev/null)" = "$$" ] \
-          || { echo "state-dir.sh: lost migration reclaim lock" >&2; exit 7; }
-        stale_lock="$LOCK.stale.$$"
-        [ ! -e "$stale_lock" ] && [ ! -L "$stale_lock" ] \
-          || { echo "state-dir.sh: stale lock path exists" >&2; exit 7; }
-        if mv "$LOCK" "$stale_lock" 2>/dev/null; then
-          [ ! -L "$stale_lock" ] \
-            || { rm -f "$stale_lock"; echo "state-dir.sh: refused symlinked stale lock" >&2; exit 7; }
-          [ ! -L "$stale_lock/owner" ] \
-            || { echo "state-dir.sh: refused unsafe stale lock owner" >&2; exit 7; }
-          [ "$(cat "$stale_lock/owner" 2>/dev/null)" = "$owner" ] \
-            || { echo "state-dir.sh: migration lock generation changed during reclaim" >&2; exit 7; }
-          modified="$(codex_cc_lock_mtime_epoch "$stale_lock")"
-          case "$modified" in ''|*[!0-9]*) age=unknown ;; *) age="$(( $(date +%s) - modified ))s" ;; esac
-          echo "state-dir.sh: took over a stale migration lock (owner '$owner', age $age)" >&2
-          rm -f "$stale_lock/owner" 2>/dev/null
-          rmdir "$stale_lock" 2>/dev/null || true
-        fi
-      fi
-    fi
-    remove_owned_lock "$RECLAIM_LOCK"
-    $reclaim && continue
-  fi
-  i=$((i+1))
-  [ "$i" -lt 100 ] || { echo "state-dir.sh: migration lock is busy" >&2; exit 1; }
-  sleep 0.05 2>/dev/null || sleep 1
-done
-
-if migration_complete; then
-  [ -d "$STATE_DIR" ] || { echo "migrated state directory is missing" >&2; exit 7; }
-  printf '%s\n' "$STATE_DIR"
-  exit 0
-fi
-
-# Copy under a common-Git mutex. The legacy directory is deliberately retained
-# so an older installed plugin can still read it and collisions stay recoverable.
-mkdir -p "$STATE_DIR" || exit 1
-
-if [ -d "$LEGACY_DIR" ] && [ "$LEGACY_DIR" != "$STATE_DIR" ]; then
-  preflight_legacy_state || exit $?
-  for src in "$LEGACY_DIR"/* "$LEGACY_DIR"/.[!.]* "$LEGACY_DIR"/..?*; do
-    [ -e "$src" ] || [ -L "$src" ] || continue
-    name="${src##*/}"
-    case "$name" in
-      .gitignore|.reclaim.guard|*.context.md|*.active|*.active-reclaim|*.review-lock|*.review-lock-reclaim|*.tmp.*) continue ;;
-    esac
-    dest="$STATE_DIR/$name"
-    if [ ! -e "$dest" ]; then
-      cp -p "$src" "$dest" 2>/dev/null || {
-        echo "state-dir.sh: could not migrate $src" >&2
-        exit 1
-      }
-    fi
-  done
-fi
-
-# Publish completion even without legacy state; a later legacy directory is ignored.
-mkdir -p "$MIGRATION_DIR" || exit 1
-marker_tmp="$(mktemp "$MIGRATION_MARKER.tmp.XXXXXX")" || exit 1
-if printf 'legacy_dir=%s\n' "$LEGACY_DIR" > "$marker_tmp" \
-    && mv -f "$marker_tmp" "$MIGRATION_MARKER"; then
-  :
-else
-  rm -f "$marker_tmp" 2>/dev/null
-  echo "state-dir.sh: could not publish migration marker" >&2
-  exit 1
-fi
-
+assert_directory_or_missing "$COMMON_DIR/codex-cc-triage" "state parent"
+assert_directory_or_missing "$STATE_DIR" "state directory"
+$READ_ONLY || mkdir -p "$STATE_DIR" || exit 7
 printf '%s\n' "$STATE_DIR"

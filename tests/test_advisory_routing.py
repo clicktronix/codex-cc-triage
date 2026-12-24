@@ -1,5 +1,6 @@
 """Exercise the public advisory bridge without network or a model account."""
 import os
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -34,6 +35,8 @@ class AdvisoryRouting(unittest.TestCase):
         (self.repo / "spec.md").write_text("Subject\n")
         self.git("add", "spec.md")
         self.git("commit", "-qm", "baseline")
+        (self.repo / "spec.md").write_text("Candidate\n")
+        self.git("commit", "-qam", "candidate")
 
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
@@ -50,11 +53,11 @@ class AdvisoryRouting(unittest.TestCase):
         return Path(self.call("--read-only", script=SCRIPTS / "state-dir.sh", cwd=cwd).stdout.strip())
 
     def test_oneshot_isolated_from_reserved_name_and_no_claude_session(self):
-        self.call("begin", "topic", "--base", "HEAD", "--spec", "spec.md",
+        self.call("begin", "topic", "--base", "HEAD^", "--spec", "spec.md",
                   script=SCRIPTS / "review-state.sh")
         state = self.state()
         before = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()}
-        output = self.call("dispatch", "review", "topic", "HEAD", "--oneshot", prompt="review")
+        output = self.call("dispatch", "review", "topic", "HEAD^", "--oneshot", prompt="review")
         self.assertEqual(output.stdout, "FAKE_INITIAL")
         args = self.args_log.read_text().splitlines()
         self.assertIn("--no-session-persistence", args)
@@ -118,7 +121,7 @@ class AdvisoryRouting(unittest.TestCase):
         self.assertEqual(self.call("resolve", cwd=other).stdout.strip(), "design")
         self.assertEqual(self.call("resolve", "design").stdout.strip(), "design")
         self.assertIn("question", self.call("resolve", "missing", rc=6).stderr)
-        self.call("begin", "gate", "--base", "HEAD", "--spec", "spec.md", script=SCRIPTS / "review-state.sh")
+        self.call("begin", "gate", "--base", "HEAD^", "--spec", "spec.md", script=SCRIPTS / "review-state.sh")
         ambiguous = self.call("resolve", rc=8)
         self.assertIn("question", ambiguous.stderr)
         self.assertIn("gate", ambiguous.stderr)
@@ -131,7 +134,7 @@ class AdvisoryRouting(unittest.TestCase):
 
     def test_quoted_transcripts_count_as_one_dispatch(self):
         heading = "## 2026-11-01T10:10:10Z mode=review"
-        self.call("dispatch", "review", "archive", "main", prompt="Check this log\n" + heading,
+        self.call("dispatch", "review", "archive", "HEAD^", prompt="Check this log\n" + heading,
                   env={**self.env, "FAKE_CLAUDE_RESULT": heading + "\nLooks fine"})
         self.assertIn("rounds=1\t", self.call("status", "archive").stdout)
 
@@ -158,22 +161,84 @@ class AdvisoryRouting(unittest.TestCase):
         self.assertNotIn("dead", self.call("status").stdout)
         self.assertEqual(self.call("resolve").stdout.strip(), "live")
 
+    def test_default_base_follows_the_remote_default_branch(self):
+        self.git("branch", "-m", "trunk")
+        self.git("switch", "-qc", "feature")
+        (self.repo / "spec.md").write_text("Feature\n")
+        self.git("commit", "-qam", "feature")
+        missing = self.call("dispatch", "review", "unknown", prompt="review", rc=2)
+        self.assertIn("pass a base", missing.stderr)
+        self.assertFalse(self.prompt_log.exists())
+        self.git("update-ref", "refs/remotes/origin/trunk", "trunk")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.call("dispatch", "review", "known", prompt="review")
+        trunk = subprocess.check_output(["git", "rev-parse", "trunk"], cwd=self.repo, text=True)
+        self.assertEqual((self.state() / "known.base").read_text(), trunk)
+        self.git("update-ref", "refs/remotes/origin/main", "trunk^")
+        self.call("dispatch", "review", "gitflow", prompt="review")
+        self.assertEqual((self.state() / "gitflow.base").read_text(), trunk)
+
+    def test_a_hangup_keeps_the_lease_and_the_answer(self):
+        env = {**self.env, "FAKE_CLAUDE_SLEEP_SECONDS": "3"}
+        with subprocess.Popen(["bash", DRIVER, "dispatch", "ask", "live"], cwd=self.repo,
+                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True) as worker:
+            worker.stdin.write("Question")
+            worker.stdin.close()
+            for _ in range(200):
+                if self.prompt_log.exists():
+                    break
+                time.sleep(0.05)
+            worker.send_signal(signal.SIGHUP)
+            time.sleep(0.5)
+            self.assertIn("state=busy", self.call("status", "live").stdout)
+            self.assertEqual(worker.wait(timeout=15), 0)
+            self.assertIn("FAKE_INITIAL", worker.stdout.read())
+        self.assertTrue((self.state() / "live.last-result").exists())
+        self.assertFalse((self.state() / "live.active").exists())
+
+    def test_ephemeral_failure_shows_claude_stderr(self):
+        failed = self.call("dispatch", "ask", "ephemeral", "--oneshot", prompt="question",
+                           env={**self.env, "FAKE_CLAUDE_FAIL": "1"}, rc=3)
+        self.assertIn("fake Claude stderr", failed.stderr)
+
+    def test_an_advisory_answer_survives_a_changed_worktree(self):
+        env = {**self.env, "FAKE_CLAUDE_MUTATE": "1", "FAKE_CLAUDE_PROJECT_DIR": str(self.repo)}
+        for extra in ((), ("--oneshot",)):
+            changed = self.call("dispatch", "ask", "topic", *extra, prompt="question", env=env)
+            self.assertIn("FAKE_INITIAL", changed.stdout)
+            self.assertIn("repository changed during the Claude call", changed.stderr)
+        self.assertIn("FAKE_RESUME", self.call("reply", "topic", prompt="follow up").stdout)
+
+    def test_a_failed_first_call_does_not_pin_the_mode(self):
+        self.call("dispatch", "ask", "topic", prompt="question", env={**self.env, "FAKE_CLAUDE_FAIL": "1"}, rc=3)
+        self.call("dispatch", "plan", "topic", prompt="plan")
+        self.assertIn("mode=plan", self.call("status", "topic").stdout)
+
+    def test_reset_names_a_thread_that_does_not_exist(self):
+        self.assertIn("does not exist", self.call("new", "typo", rc=6).stderr)
+
+    def test_usage_lists_every_action(self):
+        usage = self.call("unknown", rc=2).stderr
+        for action in ("name", "dispatch", "reply", "resolve", "status", "new"):
+            self.assertIn(action, usage)
+
     def test_reply_does_not_recreate_a_concurrently_reset_thread(self):
         self.call("dispatch", "ask", "hello", prompt="first")
         shim = self.tmp / "bin"; shim.mkdir()
-        signal = self.tmp / "reading"
+        reading = self.tmp / "reading"
         cat = shim / "cat"
         cat.write_text('#!/bin/sh\nif [ "$#" -eq 0 ]; then : > "$READING"; fi\nexec /bin/cat "$@"\n')
         cat.chmod(0o755)
-        env = {**self.env, "PATH": str(shim) + ":" + self.env["PATH"], "READING": str(signal)}
+        env = {**self.env, "PATH": str(shim) + ":" + self.env["PATH"], "READING": str(reading)}
         with subprocess.Popen(["bash", DRIVER, "reply", "hello"], cwd=self.repo, env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True) as worker:
             for _ in range(200):
-                if signal.exists():
+                if reading.exists():
                     break
                 time.sleep(0.05)
-            self.assertTrue(signal.exists())
+            self.assertTrue(reading.exists())
             self.call("new", "hello")
             _, error = worker.communicate("follow up", timeout=20)
             self.assertEqual(worker.returncode, 6, error)

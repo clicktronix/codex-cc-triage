@@ -1,8 +1,6 @@
 # codex-cc-triage
 
-A Codex plugin for bounded, read-only Claude opinions. The owning agent chooses the skill from the task, checks the evidence and controls delivery. A requested Claude opinion or an existing external-review agreement supplies the authority for the call.
-
-Since 0.8.0 every skill allows implicit invocation, so Codex can pick one from the task; an opinion still starts only on the user's request or a required review step, because it sends repository content to another provider.
+A Codex plugin for bounded, read-only Claude opinions. The owning agent chooses the skill from the task and checks the evidence. Every skill allows implicit invocation; [the ownership rules](plugins/codex-cc-triage/skills/references/ownership.md) say when an opinion may start.
 
 ## Install
 
@@ -31,19 +29,17 @@ $codex-cc-triage:claude-reply re-evaluate the transaction after the fix
 $codex-cc-triage:claude-thread status
 ```
 
-A persistent advisory call resumes the same Claude session. Use `--once` for a single pass with history and `--oneshot` for one ephemeral answer. Codex can follow a long advisory call through its process handle. Required review and branch snapshots need Git. Standalone advisory conversations use a separate context for each directory.
+A persistent advisory call resumes the same Claude session. Ask a skill for `--once` to make one call on the persistent thread or `--oneshot` for one answer without a saved thread. Required review and branch snapshots need Git. Standalone advisory conversations use a separate context for each directory.
 
 ## Required review and evidence
 
-A new required review allows seven rounds; `--cap 1..7` sets fewer. A thread keeps its pinned base, spec and cap, including a thread started by 0.7.x. Each `begin` claims one round, and an abort before any result returns it. At `CAP_REACHED`, once the owner authorizes more rounds, `review-state.sh renew "$thread" --by "$owner"` resets the count on the same thread and Claude session.
-
-Record the foreground result against its claim **before editing or committing**. The driver checks the actual comparison base, clean candidate, tree, fingerprint, spec, prompt and round. Only a current approval produces `CODEX_CC_REQUIRED_REVIEW APPROVE`. A reviewer timeout, a response stopped by the dollar cap or an unresolved finding leaves delivery pending. See [the exact protocol](plugins/codex-cc-triage/skills/claude-review/references/required-review.md) and [recovery](plugins/codex-cc-triage/skills/claude-thread/SKILL.md#recovery).
+A required review ties Claude's verdict to one clean commit, a pinned base and spec, and a limited number of rounds; more rounds need the user's authorization. Only a recorded approval of the exact commit produces `CODEX_CC_REQUIRED_REVIEW APPROVE`. A timeout, a response stopped by the dollar cap or an unresolved finding leaves delivery pending. See [the exact protocol](plugins/codex-cc-triage/skills/claude-review/references/required-review.md) and [recovery](plugins/codex-cc-triage/skills/claude-thread/SKILL.md#recovery).
 
 ## Claude's access and state
 
-The child runs with `--safe-mode`, `--permission-mode dontAsk`, `--strict-mcp-config` and the built-in Read, Glob and Grep tools. Codex gathers web, test, browser and database evidence within its own task permissions. A review request includes committed, staged, unstaged and untracked changes. An oversized context fails before the model call. A fingerprint check compares the Git worktree at the endpoints; keep the candidate stable throughout review.
+The child runs with `--safe-mode`, `--permission-mode dontAsk`, `--strict-mcp-config` and the built-in Read, Glob and Grep tools. A review request includes committed, staged, unstaged and untracked changes. An oversized context fails before the model call. When the worktree changes during the call, an advisory answer comes with a warning and a required round is refused.
 
-Git thread state lives under `<git-common-dir>/codex-cc-triage/threads/` so named sessions survive worktree removal. The disposable Git context is self-ignored under `.agent-state/codex-cc-triage/`. Legacy state migration preserves its source. Status and recovery retain the known session ID and partial diagnostics after a response stopped by the dollar cap. Reset archives the named thread. Inspect archives before disposal.
+Thread state, including prompts and answers, lives under `<git-common-dir>/codex-cc-triage/threads/`, so named sessions survive worktree removal. The review context is written to the self-ignored `.agent-state/codex-cc-triage/`. A reset archives the thread; inspect archives before deleting them.
 
 ## Configuration
 
@@ -64,22 +60,23 @@ Run `bash tests/run.sh` for the offline regression suite.
 
 ## Contract for callers
 
-Another tool can drive a required review through `plugins/codex-cc-triage/scripts/review-state.sh` without this plugin knowing it. These verbs, their exit codes and the marker line are a public contract.
+Another tool can drive a required review through `plugins/codex-cc-triage/scripts/review-state.sh` without this plugin knowing it. These verbs, their exit codes, the marker line and the variable `CODEX_CC_TRIAGE_PROJECT_DIR`, which names the checkout when it is not the current directory, are a public contract.
 
 | Verb | Result |
 | --- | --- |
-| `begin <thread> --base <ref> --spec <path> [--cap 1..7]` | Claims a round: `PENDING head=<sha> tree=<sha> fingerprint=<sha256> claim=<token> attempt=<n>/<cap>` |
+| `begin <thread> --base <ref> --spec <path> [--cap 1..7]` | Claims a round: `PENDING head=<sha> tree=<sha> fingerprint=<sha256> claim=<token> attempt=<n>/<cap>`. Replaces a claim that an interrupted `begin` never published |
 | `header <thread>` | The four scope lines that open the review request |
-| `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval |
-| `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round that produced no result; exits 10 with `ABORTED` |
-| `stop <thread> cap\|divergence <claim>` | Ends a pending round without approval; exits 10 |
-| `check <thread>` | The marker, while the approval covers the clean `HEAD` |
-| `renew <thread> --by <who>` | After `CAP_REACHED`, resets the round count on the same thread |
+| `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval. Exit 11 has two meanings, named first on stderr: `APPROVAL_KEPT`, the approval is saved but the checkout is not the approved clean commit; `STALE`, the result does not belong to the claim and the round is used |
+| `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round without a saved result; exits 10 with `ABORTED`. The reason is only recorded |
+| `check <thread>` | The marker, while the approval covers the clean `HEAD`, on any branch. Needs no write access. A thread keeps only its latest approval, and it stays valid until Claude answers again for the same commit |
+| `renew <thread> --by <who> [--rounds 1..7]` | Once the cap is used up and no approval covers `HEAD`, allows exactly `--rounds` more rounds on the same thread, the whole cap by default; a number above the cap raises the cap. Prints `RENEWED thread=<thread> attempts=<n>/<cap> authorized_by=<who>`, where `cap` minus `n` rounds remain |
 | `mode <thread>` | `required` or `advisory` |
 
 The request goes to `scripts/claude-thread.sh dispatch review <thread> <base>` on stdin and must start with the `header` lines.
 
-Exit codes: 0 for `begin`, `header`, `mode`, `renew`, and `record` or `check` with the marker; 2 usage; 7 state or runtime failure, with a pending claim kept for retry; 10 refused by the lifecycle (`PENDING`, `REQUEST_CHANGES`, `NO_DECISION`, `CAP_REACHED`, `RENEW_REFUSED`, `NO_APPROVAL`, `INVALID_CLAIM_STATE` and similar, named on stderr); 11 `STALE`; 13 the candidate is not clean or the spec is untracked or a symlink; 14 the request does not start with the `header` lines.
+`review-state.sh` exit codes: 0 for `begin`, `header`, `mode`, `renew`, and `record` or `check` with the marker; 2 usage, including a base equal to the candidate; 7 state or runtime failure, with a pending claim kept for retry; 10 refused by the lifecycle (`PENDING`, `REQUEST_CHANGES`, `NO_DECISION`, `CAP_REACHED`, `CONTRACT_EXISTS`, `RENEW_REFUSED`, `NO_APPROVAL`, `INVALID_CLAIM_STATE` and similar, named on stderr); 11 `APPROVAL_KEPT` or `STALE`; 13 the candidate is not clean or the spec is untracked or a symlink; 14 the request does not start with the `header` lines.
+
+`dispatch` also exits 3 Claude failed, timed out or reached the dollar cap; 4 unusable output; 5 the repository changed during the call; 6 the thread does not fit the request; 8 the repository changed while the context was built; 9 a missing prerequisite. After 3, 4 or 5 no verdict is saved: dispatch again on the claim or abort it. A required answer refused with 5 or 7 is still printed.
 
 The approval marker is one line:
 

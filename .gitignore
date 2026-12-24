@@ -3,4 +3,3 @@
 *.py[cod]
 .ruff_cache/
 __pycache__/
-.codex/claude-threads/

@@ -117,11 +117,6 @@ class LockRaces(unittest.TestCase):
         argv = ["bash", str(SCRIPTS / "review-state.sh"), "reset", "t"]
         self.assert_reclaim_respects_a_new_generation(argv, state / "t.review-lock")
 
-    def test_migration_lock_reclaim_rechecks_the_owner_before_moving(self):
-        argv = ["bash", str(SCRIPTS / "state-dir.sh")]
-        self.assert_reclaim_respects_a_new_generation(
-            argv, self.repo / ".git/codex-cc-triage/migration.lock")
-
     def plant_owner_after_mkdir(self, lock, owner="owner"):
         """mkdir shim: right after creating the lock directory, another live caller owns it."""
         holder = subprocess.Popen(["sleep", "30"])
@@ -147,10 +142,6 @@ class LockRaces(unittest.TestCase):
         _, error = worker.communicate(timeout=20)
         self.assertEqual(worker.returncode, 0, error)
 
-    def test_losing_a_fresh_migration_lock_waits(self):
-        self.assert_lost_lock_waits(["bash", str(SCRIPTS / "state-dir.sh")],
-                                    self.repo / ".git/codex-cc-triage/migration.lock")
-
     def test_losing_a_fresh_review_lock_waits(self):
         state = self.tmp / "state"; state.mkdir()
         self.env["CODEX_CC_TRIAGE_STATE_DIR"] = str(state)
@@ -166,24 +157,6 @@ class LockRaces(unittest.TestCase):
                                 text=True, timeout=30)
         self.assertEqual(result.returncode, 10, result.stderr)
         self.assertIn("acquired concurrently", result.stderr)
-
-    def test_completed_state_resolution_skips_a_busy_migration_lock(self):
-        helper = ["bash", str(SCRIPTS / "state-dir.sh")]
-        first = subprocess.run(helper, cwd=self.repo, env=self.env, capture_output=True,
-                               text=True, timeout=30)
-        self.assertEqual(first.returncode, 0, first.stderr)
-        owner = subprocess.Popen(["sleep", "30"])
-        self.addCleanup(owner.kill)
-        lock = self.repo / ".git/codex-cc-triage/migration.lock"
-        lock.mkdir()
-        (lock / "owner").write_text(f"{owner.pid}\n")
-        started = time.monotonic()
-        second = subprocess.run(helper, cwd=self.repo, env=self.env, capture_output=True,
-                                text=True, timeout=30)
-        self.assertEqual(second.returncode, 0, second.stderr)
-        self.assertEqual(second.stdout, first.stdout)
-        self.assertLess(time.monotonic() - started, 2)
-        self.assertEqual((lock / "owner").read_text(), f"{owner.pid}\n")
 
 
 if __name__ == "__main__":

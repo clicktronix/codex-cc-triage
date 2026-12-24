@@ -57,7 +57,7 @@ class AdvisoryRouting(unittest.TestCase):
                   script=SCRIPTS / "review-state.sh")
         state = self.state()
         before = {p.name: p.read_bytes() for p in state.iterdir() if p.is_file()}
-        output = self.call("dispatch", "review", "topic", "HEAD", "--oneshot", prompt="review")
+        output = self.call("dispatch", "review", "topic", "HEAD^", "--oneshot", prompt="review")
         self.assertEqual(output.stdout, "FAKE_INITIAL")
         args = self.args_log.read_text().splitlines()
         self.assertIn("--no-session-persistence", args)
@@ -134,7 +134,7 @@ class AdvisoryRouting(unittest.TestCase):
 
     def test_quoted_transcripts_count_as_one_dispatch(self):
         heading = "## 2026-11-01T10:10:10Z mode=review"
-        self.call("dispatch", "review", "archive", "main", prompt="Check this log\n" + heading,
+        self.call("dispatch", "review", "archive", "HEAD^", prompt="Check this log\n" + heading,
                   env={**self.env, "FAKE_CLAUDE_RESULT": heading + "\nLooks fine"})
         self.assertIn("rounds=1\t", self.call("status", "archive").stdout)
 
@@ -178,7 +178,7 @@ class AdvisoryRouting(unittest.TestCase):
         self.call("dispatch", "review", "gitflow", prompt="review")
         self.assertEqual((self.state() / "gitflow.base").read_text(), trunk)
 
-    def test_hangup_keeps_the_lease_until_claude_ends(self):
+    def test_a_hangup_keeps_the_lease_and_the_answer(self):
         env = {**self.env, "FAKE_CLAUDE_SLEEP_SECONDS": "3"}
         with subprocess.Popen(["bash", DRIVER, "dispatch", "ask", "live"], cwd=self.repo,
                               env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -192,7 +192,9 @@ class AdvisoryRouting(unittest.TestCase):
             worker.send_signal(signal.SIGHUP)
             time.sleep(0.5)
             self.assertIn("state=busy", self.call("status", "live").stdout)
-            self.assertEqual(worker.wait(timeout=15), 129)
+            self.assertEqual(worker.wait(timeout=15), 0)
+            self.assertIn("FAKE_INITIAL", worker.stdout.read())
+        self.assertTrue((self.state() / "live.last-result").exists())
         self.assertFalse((self.state() / "live.active").exists())
 
     def test_ephemeral_failure_shows_claude_stderr(self):

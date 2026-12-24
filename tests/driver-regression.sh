@@ -277,14 +277,13 @@ else
 fi
 
 cp "$REPO/mutable.txt" "$TMP/mutable-before-preflight" || exit 1
-before_preflight_mutation="$(cat "$TMP/mutable-before-preflight")"
 BRIDGE_ARGS=(dispatch plan plan-preflight-mutation)
-output="$(run_bridge "Guard preflight mutation" env FAKE_CLAUDE_PREFLIGHT_MUTATE=1 2>&1)"
+output="$(run_bridge "Save during preflight" env FAKE_CLAUDE_PREFLIGHT_MUTATE=1 2>&1)"
 rc=$?
-if [ "$rc" -eq 8 ] && [ "$(cat "$REPO/mutable.txt")" != "$before_preflight_mutation" ]; then
-  pass "mutation guard covers Claude preflight processes"
+if [ "$rc" -eq 0 ] && ! cmp -s "$REPO/mutable.txt" "$TMP/mutable-before-preflight"; then
+  pass "a file saved before Claude starts does not stop the call"
 else
-  fail "mutation guard covers Claude preflight processes (rc=$rc, output=$output)"
+  fail "a file saved before Claude starts stopped the call (rc=$rc, output=$output)"
 fi
 cp "$TMP/mutable-before-preflight" "$REPO/mutable.txt" || exit 1
 

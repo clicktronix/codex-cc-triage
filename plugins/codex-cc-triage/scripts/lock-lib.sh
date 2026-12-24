@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared generation-safe directory-lock primitives for codex-cc-triage scripts.
+# Shared state-file checks and generation-safe directory locks for codex-cc-triage scripts.
 #
 # The lock is the owner file, created exclusively by the shell and read back; the directory only
 # holds it. `mkdir` is not the test-and-set: uutils coreutils 0.10 (Ubuntu 26.04) exits 0 for both
@@ -25,6 +25,25 @@ codex_cc_lock_assert_single_link() {
     sleep 0.01 2>/dev/null || sleep 1
   done
   return 7
+}
+
+# Every file one thread can own. The callers define die.
+CODEX_CC_THREAD_SUFFIXES="id mode base log worktree last-prompt last-result last-fingerprint last-base claim-prep candidate review-state review-loop approved failed last-error.json last-error.stderr last-stderr"
+
+assert_regular_or_missing() {
+  local path="$1" label="$2"
+  [ ! -L "$path" ] || die 7 "$label is a symlink: $path"
+  if [ ! -f "$path" ]; then
+    [ ! -e "$path" ] && return 0
+    die 7 "$label is not a regular file: $path"
+  fi
+  codex_cc_lock_assert_single_link "$path" || die 7 "$label has several links: $path"
+}
+
+assert_directory_or_missing() {
+  local path="$1" label="$2"
+  [ ! -L "$path" ] || die 7 "$label is a symlink: $path"
+  [ ! -e "$path" ] || [ -d "$path" ] || [ ! -e "$path" ] || die 7 "$label is not a directory: $path"
 }
 
 codex_cc_lock_assert_safe() {

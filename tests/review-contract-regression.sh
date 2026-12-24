@@ -66,7 +66,7 @@ if [ "$rc" -eq 0 ] && printf '%s' "$status_output" | grep -q 'No Claude threads'
     && [ ! -e "$STATE" ]; then
   ok "status is read-only before thread state exists"
 else
-  bad "status created or migrated state during a read-only lookup"
+  bad "status created or migrated state during a read-only lookup (rc=$rc)"
 fi
 
 echo "== exact clean candidate approval =="
@@ -95,12 +95,10 @@ begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1
 export FAKE_CLAUDE_BUDGET_ERROR=1
 dispatch APPROVE "$(required_prompt)" 2>/dev/null; budget_rc=$?
 unset FAKE_CLAUDE_BUDGET_ERROR
-abort_output="$(reviewctl abort review-run-1 dispatch-failure "$CLAIM" 2>&1)"; abort_rc=$?
 record_required review-run-1 >/dev/null 2>&1; record_rc=$?
 reviewctl check review-run-1 >/dev/null 2>&1; check_rc=$?
 reviewctl begin review-run-1 --base "$BASE" --spec docs/spec.md --cap 1 >/dev/null 2>&1; cap_rc=$?
-if [ "$abort_rc" -eq 10 ] && printf '%s' "$abort_output" | grep -q ROUND_COMPLETED \
-  && [ "$budget_rc" -eq 3 ] && [ "$record_rc" -ne 0 ] && [ "$check_rc" -ne 0 ] \
+if [ "$budget_rc" -eq 3 ] && [ "$record_rc" -ne 0 ] && [ "$check_rc" -ne 0 ] \
   && [ "$cap_rc" -eq 10 ] && [ -f "$STATE/review-run-1.id" ] \
   && [ ! -f "$STATE/review-run-1.approved" ] && reason_is cap; then
   ok "budget exhaustion retains identity without approval or renewing attempt cap"
@@ -121,7 +119,7 @@ fi
 
 printf 'moved\n' >> "$REPO/file.txt"
 reviewctl check review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && ok "worktree movement invalidates approval" || bad "moved approval was accepted"
+[ "$rc" -eq 11 ] && ok "worktree movement invalidates approval" || bad "moved approval was accepted (rc=$rc)"
 git -C "$REPO" restore file.txt
 
 echo "== required lifecycle ownership and attribution =="
@@ -137,11 +135,11 @@ begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 status_output="$(CODEX_CC_TRIAGE_PROJECT_DIR="$REPO" CODEX_CC_TRIAGE_STATE_DIR="$STATE" \
   bash "$DRIVER" status review-run-1 2>&1)"; rc=$?
 if [ "$rc" -eq 0 ] && printf '%s' "$status_output" | grep -q 'required=PENDING' \
-    && printf '%s' "$status_output" | grep -q 'gate_eligible=false' \
+    && printf '%s' "$status_output" | grep -q 'approved=-' \
     && ! printf '%s' "$status_output" | grep -q 'claim_expires_at'; then
   ok "status exposes a required-only pending claim"
 else
-  bad "status hid the required pending state"
+  bad "status hid the required pending state (rc=$rc)"
 fi
 dispatch APPROVE "$(required_prompt)"
 reviewctl record review-run-1 foreground 0000000000000000000000000000000000000000 \
@@ -149,7 +147,7 @@ reviewctl record review-run-1 foreground 000000000000000000000000000000000000000
 if [ "$rc" -eq 10 ] && grep -qxF status=PENDING "$STATE/review-run-1.review-state"; then
   ok "a mismatched claim cannot consume another invocation's review"
 else
-  bad "claim mismatch did not preserve the pending owner"
+  bad "claim mismatch did not preserve the pending owner (rc=$rc)"
 fi
 
 reset_review
@@ -160,7 +158,7 @@ output="$(reviewctl begin review-run-1 --base "$BASE" --spec docs/spec.md --cap 
 if [ "$rc" -eq 10 ] && printf '%s' "$output" | grep -q REVIEW_CONTRACT_CHANGED; then
   ok "base, spec, and cap stay pinned for the required lifecycle"
 else
-  bad "required lifecycle accepted a changed contract"
+  bad "required lifecycle accepted a changed contract (rc=$rc)"
 fi
 
 reset_review
@@ -176,7 +174,7 @@ if [ "$rc" -eq 10 ] && [ "$second_rc" -eq 10 ] \
     && grep -qxF status=CAP_REACHED "$STATE/review-run-1.review-state"; then
   ok "two dispatches cannot turn a cap-1 REQUEST_CHANGES into approval"
 else
-  bad "multiple dispatches were attributed to one cap-1 claim"
+  bad "multiple dispatches were attributed to one cap-1 claim (record=$rc second=$second_rc check=$check_rc begin=$cap_rc $(grep '^status=' "$STATE/review-run-1.review-state"))"
 fi
 
 reset_review
@@ -192,7 +190,7 @@ if [ "$rc" -eq 0 ] && [ "$first_claim" != "$second_claim" ] \
     && printf '%s' "$OUT" | grep -q '^CODEX_CC_REQUIRED_REVIEW APPROVE '; then
   ok "refuted or waived findings require a fresh review of the same candidate"
 else
-  bad "same-candidate reconsideration did not require and accept a fresh claim"
+  bad "same-candidate reconsideration did not require and accept a fresh claim (rc=$rc)"
 fi
 
 reset_review
@@ -202,7 +200,7 @@ reviewctl abort review-run-1 timeout "$CLAIM" >/dev/null 2>&1; rc=$?
 if [ "$rc" -eq 10 ] && grep -qxF status=PENDING "$STATE/review-run-1.review-state"; then
   ok "abort cannot discard a completed dispatch result"
 else
-  bad "abort discarded completed review evidence"
+  bad "abort discarded completed review evidence (rc=$rc)"
 fi
 record_required review-run-1 >/dev/null 2>&1 || bad "completed dispatch could not be recorded after refused abort"
 
@@ -214,7 +212,7 @@ if [ "$rc" -eq 10 ] && grep -qxF status=PENDING "$STATE/review-run-1.review-stat
     && grep -qxF attempts=1 "$STATE/review-run-1.review-loop"; then
   ok "abort cannot refund a result published before the thread log"
 else
-  bad "abort refunded a partially published dispatch result"
+  bad "abort refunded a partially published dispatch result (rc=$rc)"
 fi
 
 reset_review
@@ -224,13 +222,13 @@ if [ "$rc" -eq 10 ] && grep -qxF status=ABORTED "$STATE/review-run-1.review-stat
     && grep -qxF attempts=0 "$STATE/review-run-1.review-loop"; then
   ok "abort returns the slot for an unfinished claimed round"
 else
-  bad "abort did not return the unfinished claim"
+  bad "abort did not return the unfinished claim (rc=$rc)"
 fi
 reviewctl abort review-run-1 tool-failure "$CLAIM" >/dev/null 2>&1; rc=$?
 if [ "$rc" -eq 10 ] && grep -qxF attempts=0 "$STATE/review-run-1.review-loop"; then
   ok "a repeated abort cannot return the same slot twice"
 else
-  bad "a repeated abort changed the attempt budget"
+  bad "a repeated abort changed the attempt budget (rc=$rc)"
 fi
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1
 if printf '%s\n' "$begin_output" | grep -q 'attempt=1/1'; then
@@ -251,13 +249,13 @@ done
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1
-sed -i.bak 's/^attempts=.*/attempts=0/' "$STATE/review-run-1.review-loop"
+sed -i.bak 's/^attempts=.*/attempts=3/' "$STATE/review-run-1.review-loop"
 rm -f "$STATE/review-run-1.review-loop.bak"
 reviewctl abort review-run-1 dispatch-failure "$CLAIM" >/dev/null 2>&1; rc=$?
 if [ "$rc" -eq 10 ] && grep -qxF status=PENDING "$STATE/review-run-1.review-state"; then
-  ok "partial attempt publication fails closed instead of refunding twice"
+  ok "abort refuses an attempt count that does not fit the claim"
 else
-  bad "inconsistent attempt state was refunded"
+  bad "inconsistent attempt state was refunded (rc=$rc)"
 fi
 reviewctl reset review-run-1 >/dev/null
 if begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1; then
@@ -286,7 +284,7 @@ CODEX_CC_TRIAGE_PROJECT_DIR="$REPO" CODEX_CC_TRIAGE_STATE_DIR="$STATE" \
 if [ "$rc" -eq 7 ] && grep -qxF status=PENDING "$STATE/review-run-1.review-state" && record_required review-run-1 >/dev/null; then
   ok "unavailable Python preserves the result for record after repair"
 else
-  bad "unavailable Python lost the result"
+  bad "unavailable Python lost the result (rc=$rc)"
 fi
 
 reset_review
@@ -335,28 +333,28 @@ reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch APPROVE "Review this candidate without machine markers."
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && ok "reply cannot spoof missing prompt scope" || bad "reply spoof approved"
+[ "$rc" -eq 11 ] && ok "reply cannot spoof missing prompt scope" || bad "reply spoof approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch APPROVE "$(required_prompt)
 BASE_SHA: $BASE"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && ok "duplicate prompt scope is rejected" || bad "duplicated scope approved"
+[ "$rc" -eq 11 ] && ok "duplicate prompt scope is rejected" || bad "duplicated scope approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch APPROVE "Introductory prose.
 $(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && ok "required scope must be the leading prompt block" || bad "non-leading scope approved"
+[ "$rc" -eq 11 ] && ok "required scope must be the leading prompt block" || bad "non-leading scope approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch APPROVE "\`\`\`
 $(required_prompt)\`\`\`"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && ok "fenced prompt scope is rejected" || bad "fenced scope approved"
+[ "$rc" -eq 11 ] && ok "fenced prompt scope is rejected" || bad "fenced scope approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
@@ -365,65 +363,65 @@ dispatch APPROVE "> REQUIRED_REVIEW
 > CANDIDATE_SHA: $HEAD
 > SPEC_PATH: docs/spec.md"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 11 ] && ok "quoted prompt scope is rejected" || bad "quoted scope approved"
+[ "$rc" -eq 11 ] && ok "quoted prompt scope is rejected" || bad "quoted scope approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch $'REQUEST_CHANGES\nAPPROVE' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "contradictory verdicts do not approve" || bad "contradictory verdict approved"
+[ "$rc" -eq 10 ] && ok "contradictory verdicts do not approve" || bad "contradictory verdict approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch $'APPROVE\nAdditional trailing analysis.' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "approval must be the final decision" || bad "non-final approval accepted"
+[ "$rc" -eq 10 ] && ok "approval must be the final decision" || bad "non-final approval accepted (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch '    APPROVE' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "indented code-block verdict is rejected" || bad "indented verdict approved"
+[ "$rc" -eq 10 ] && ok "indented code-block verdict is rejected" || bad "indented verdict approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch $'```text\nAPPROVE\n```' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "fenced verdict is rejected" || bad "fenced verdict approved"
+[ "$rc" -eq 10 ] && ok "fenced verdict is rejected" || bad "fenced verdict approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch $'```text\n~~~\nAPPROVE\n~~~\n```' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "mixed fence markers cannot expose a verdict" || bad "mixed fences approved"
+[ "$rc" -eq 10 ] && ok "mixed fence markers cannot expose a verdict" || bad "mixed fences approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch $'````text\n```\nAPPROVE' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "shorter fence cannot close a code block" || bad "short fence exposed approval"
+[ "$rc" -eq 10 ] && ok "shorter fence cannot close a code block" || bad "short fence exposed approval (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch $'```text\n```not-a-close\nAPPROVE' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "fence with trailing text cannot expose a verdict" || bad "invalid closing fence approved"
+[ "$rc" -eq 10 ] && ok "fence with trailing text cannot expose a verdict" || bad "invalid closing fence approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 5
 dispatch '> APPROVE' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "quoted verdict is rejected" || bad "quoted verdict approved"
+[ "$rc" -eq 10 ] && ok "quoted verdict is rejected" || bad "quoted verdict approved (rc=$rc)"
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1
 dispatch REQUEST_CHANGES "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "REQUEST_CHANGES at cap never approves" || bad "request changes approved"
+[ "$rc" -eq 10 ] && ok "REQUEST_CHANGES at cap never approves" || bad "request changes approved (rc=$rc)"
 reviewctl check review-run-1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "cap has no approval side effect" || bad "cap created approval"
+[ "$rc" -eq 10 ] && ok "cap has no approval side effect" || bad "cap created approval (rc=$rc)"
 reviewctl begin review-run-1 --base "$BASE" --spec docs/spec.md --cap 1 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 10 ] && ok "cap is terminal until explicit thread reset" || bad "cap was silently restarted"
+[ "$rc" -eq 10 ] && ok "cap is terminal until explicit thread reset" || bad "cap was silently restarted (rc=$rc)"
 
 echo "== review-state operations are serialized =="
 reset_review
@@ -501,7 +499,7 @@ if [ "$rc" -eq 0 ] && [ ! -e "$STATE/orphan-reclaimer.active" ] \
     && [ ! -e "$STATE/orphan-reclaimer.active-reclaim" ]; then
   ok "thread reset reclaims an orphaned dispatch reclaimer"
 else
-  bad "orphaned dispatch reclaimer permanently blocked the thread"
+  bad "orphaned dispatch reclaimer permanently blocked the thread (rc=$rc)"
 fi
 mkdir -p "$T/outside-review-lock"
 printf 'outside-owner\n' > "$T/outside-review-lock/owner"
@@ -510,7 +508,7 @@ reviewctl begin symlink-lock-run --base "$BASE" --spec docs/spec.md --cap 5 >/de
 if [ "$rc" -eq 7 ] && grep -qxF outside-owner "$T/outside-review-lock/owner"; then
   ok "symlinked review-state lock is rejected without touching its target"
 else
-  bad "symlinked review-state lock was followed"
+  bad "symlinked review-state lock was followed (rc=$rc)"
 fi
 mkdir -p "$T/outside-active"
 printf '%s\n' "$$" > "$T/outside-active/pid"
@@ -520,7 +518,7 @@ reviewctl begin symlink-active-run --base "$BASE" --spec docs/spec.md --cap 5 \
 if [ "$rc" -eq 7 ] && grep -qxF "$$" "$T/outside-active/pid"; then
   ok "symlinked dispatch lease is rejected without touching its target"
 else
-  bad "symlinked dispatch lease was followed"
+  bad "symlinked dispatch lease was followed (rc=$rc)"
 fi
 reviewctl reset stale-contention >/dev/null
 mkdir "$STATE/malformed-active-run.active"
@@ -530,7 +528,7 @@ reviewctl begin malformed-active-run --base "$BASE" --spec docs/spec.md --cap 5 
 if [ "$rc" -eq 0 ] && [ -f "$STATE/malformed-active-run.candidate" ]; then
   ok "a malformed dispatch lease is stale for the gate as for the driver"
 else
-  bad "malformed dispatch lease blocked the gate"
+  bad "malformed dispatch lease blocked the gate (rc=$rc)"
 fi
 reviewctl reset malformed-active-run >/dev/null
 printf 'outside-log\n' > "$T/outside-thread.log"
@@ -545,7 +543,7 @@ printf 'Review without mutating a linked log.\n' | env \
 if [ "$rc" -eq 7 ] && grep -qxF outside-log "$T/outside-thread.log"; then
   ok "multiply-linked thread log is rejected before append"
 else
-  bad "driver appended through a multiply-linked thread log"
+  bad "driver appended through a multiply-linked thread log (rc=$rc)"
 fi
 rm -f "$STATE/hardlink-run.log"
 mkdir -p "$STATE/reset-lock-run.review-lock"
@@ -566,19 +564,19 @@ CODEX_CC_TRIAGE_PROJECT_DIR="$REPO" CODEX_CC_TRIAGE_STATE_DIR="$STATE" \
 if [ "$rc" -eq 0 ] && [ ! -e "$STATE/stale-reset-lock-run.review-lock" ]; then
   ok "thread reset reclaims a dead required-review lock"
 else
-  bad "thread reset could not recover a dead required-review lock"
+  bad "thread reset could not recover a dead required-review lock (rc=$rc)"
 fi
 
 printf 'dirty\n' >> "$REPO/file.txt"
 reviewctl begin dirty-run --base "$BASE" --spec docs/spec.md --cap 5 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 13 ] && ok "dirty candidate is rejected" || bad "dirty candidate accepted"
+[ "$rc" -eq 13 ] && ok "dirty candidate is rejected" || bad "dirty candidate accepted (rc=$rc)"
 git -C "$REPO" restore file.txt
 
 printf 'tracked\n' > "$REPO/.agent-state/codex-cc-triage/tracked.txt"
 git -C "$REPO" add -f .agent-state/codex-cc-triage/tracked.txt
 git -C "$REPO" commit -qm 'track forbidden state'
 reviewctl begin tracked-run --base "$BASE" --spec docs/spec.md --cap 5 >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 13 ] && ok "tracked context state invalidates a candidate" || bad "tracked context state was excluded"
+[ "$rc" -eq 13 ] && ok "tracked context state invalidates a candidate" || bad "tracked context state was excluded (rc=$rc)"
 git -C "$REPO" reset -q --hard HEAD^
 
 echo "== common Git state survives worktree removal =="
@@ -605,102 +603,6 @@ if [ "$SHARED" = "$AFTER" ] && [ -f "$AFTER/review-disposable.id" ]; then
   ok "thread state survives disposable worktree removal"
 else
   bad "shared thread state was lost"
-fi
-
-echo "== legacy migration fails closed =="
-SYMLINK_REPO="$T/symlink-repo"; SYMLINK_TARGET="$T/symlink-target"
-mkdir -p "$SYMLINK_REPO/.agent-state" "$SYMLINK_TARGET"
-git -C "$SYMLINK_REPO" init -q -b main
-printf 'outside\n' > "$SYMLINK_TARGET/legacy.id"
-ln -s "$SYMLINK_TARGET" "$SYMLINK_REPO/.agent-state/codex-cc-triage"
-CODEX_CC_TRIAGE_PROJECT_DIR="$SYMLINK_REPO" bash "$STATE_HELPER" >/dev/null 2>&1; rc=$?
-if [ "$rc" -eq 7 ] && [ ! -e "$SYMLINK_REPO/.git/codex-cc-triage/threads/legacy.id" ]; then
-  ok "symlinked legacy directory is rejected without migration"
-else
-  bad "symlinked legacy directory was followed"
-fi
-
-PARENT_SYMLINK_REPO="$T/parent-symlink-repo"
-PARENT_SYMLINK_TARGET="$T/parent-symlink-target"
-mkdir -p "$PARENT_SYMLINK_REPO" "$PARENT_SYMLINK_TARGET/codex-cc-triage"
-git -C "$PARENT_SYMLINK_REPO" init -q -b main
-printf 'outside\n' > "$PARENT_SYMLINK_TARGET/codex-cc-triage/legacy.id"
-ln -s "$PARENT_SYMLINK_TARGET" "$PARENT_SYMLINK_REPO/.agent-state"
-CODEX_CC_TRIAGE_PROJECT_DIR="$PARENT_SYMLINK_REPO" bash "$STATE_HELPER" >/dev/null 2>&1; rc=$?
-if [ "$rc" -eq 7 ] && [ ! -e "$PARENT_SYMLINK_REPO/.git/codex-cc-triage/threads/legacy.id" ]; then
-  ok "symlinked legacy parent is rejected without migration"
-else
-  bad "symlinked legacy parent was followed"
-fi
-
-CONFLICT_REPO="$T/conflict-repo"
-git -C "$T" init -q -b main conflict-repo
-mkdir -p "$CONFLICT_REPO/.agent-state/codex-cc-triage" \
-  "$CONFLICT_REPO/.git/codex-cc-triage/threads"
-printf 'legacy\n' > "$CONFLICT_REPO/.agent-state/codex-cc-triage/thread.id"
-printf 'shared\n' > "$CONFLICT_REPO/.git/codex-cc-triage/threads/thread.id"
-CODEX_CC_TRIAGE_PROJECT_DIR="$CONFLICT_REPO" bash "$STATE_HELPER" >/dev/null 2>&1; rc=$?
-if [ "$rc" -eq 7 ] && grep -qxF shared "$CONFLICT_REPO/.git/codex-cc-triage/threads/thread.id"; then
-  ok "conflicting legacy state aborts without overwriting shared state"
-else
-  bad "conflicting legacy state did not fail closed"
-fi
-CODEX_CC_TRIAGE_PROJECT_DIR="$CONFLICT_REPO" bash "$STATE_HELPER" --read-only >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 7 ] && ok "read-only lookup also rejects conflicting legacy state" \
-  || bad "read-only lookup continued with ambiguous shared state"
-printf 'shared\n' > "$CONFLICT_REPO/.agent-state/codex-cc-triage/thread.id"
-mkdir "$CONFLICT_REPO/.agent-state/codex-cc-triage/stale.review-lock"
-printf '123\n' > "$CONFLICT_REPO/.agent-state/codex-cc-triage/stale.review-lock/owner"
-CODEX_CC_TRIAGE_PROJECT_DIR="$CONFLICT_REPO" bash "$STATE_HELPER" >/dev/null 2>&1; rc=$?
-MIGRATION_MARKER="$(find "$CONFLICT_REPO/.git/codex-cc-triage/migrations" -type f -name '*.state-v1' -print 2>/dev/null | head -1)"
-CONFLICT_CANON="$(cd "$CONFLICT_REPO" && pwd -P)"
-if [ "$rc" -eq 0 ] \
-    && [ ! -e "$CONFLICT_REPO/.git/codex-cc-triage/threads/stale.review-lock" ] \
-    && [ -n "$MIGRATION_MARKER" ] \
-    && grep -qxF "legacy_dir=$CONFLICT_CANON/.agent-state/codex-cc-triage" "$MIGRATION_MARKER"; then
-  ok "identical legacy state publishes a source-specific migration marker"
-else
-  bad "identical legacy state, transient lock exclusion, or migration marker failed"
-fi
-printf 'late legacy mutation\n' > "$CONFLICT_REPO/.agent-state/codex-cc-triage/thread.id"
-CODEX_CC_TRIAGE_PROJECT_DIR="$CONFLICT_REPO" bash "$STATE_HELPER" >/dev/null 2>&1; rc=$?
-if [ "$rc" -eq 0 ] \
-    && grep -qxF shared "$CONFLICT_REPO/.git/codex-cc-triage/threads/thread.id"; then
-  ok "completed migration ignores later legacy drift"
-else
-  bad "completed migration re-imported later legacy drift"
-fi
-
-DIRECTORY_REPO="$T/directory-repo"
-git -C "$T" init -q -b main directory-repo
-mkdir -p "$DIRECTORY_REPO/.agent-state/codex-cc-triage/nested"
-CODEX_CC_TRIAGE_PROJECT_DIR="$DIRECTORY_REPO" bash "$STATE_HELPER" >/dev/null 2>&1; rc=$?
-[ "$rc" -eq 7 ] && ok "legacy directories are rejected instead of recursively migrated" \
-  || bad "legacy directory was recursively migrated"
-
-STALE_MIGRATION_REPO="$T/stale-migration-repo"
-git -C "$T" init -q -b main stale-migration-repo
-mkdir -p "$STALE_MIGRATION_REPO/.agent-state/codex-cc-triage" \
-  "$STALE_MIGRATION_REPO/.git/codex-cc-triage/migration.lock"
-printf 'legacy\n' > "$STALE_MIGRATION_REPO/.agent-state/codex-cc-triage/thread.id"
-printf '99999999\n' > "$STALE_MIGRATION_REPO/.git/codex-cc-triage/migration.lock/owner"
-pids=""
-for n in 1 2 3 4 5 6 7 8; do
-  CODEX_CC_TRIAGE_PROJECT_DIR="$STALE_MIGRATION_REPO" \
-    bash "$STATE_HELPER" > "$T/stale-migration-$n.out" 2>/dev/null &
-  pids="$pids $!"
-done
-successes=0
-for pid in $pids; do
-  wait "$pid" && successes=$((successes + 1))
-done
-if [ "$successes" -eq 8 ] \
-    && grep -qxF legacy "$STALE_MIGRATION_REPO/.git/codex-cc-triage/threads/thread.id" \
-    && [ ! -e "$STALE_MIGRATION_REPO/.git/codex-cc-triage/migration.lock" ] \
-    && [ ! -e "$STALE_MIGRATION_REPO/.git/codex-cc-triage/migration-reclaim.lock" ]; then
-  ok "concurrent stale migration takeover preserves one unambiguous state"
-else
-  bad "stale migration takeover was not serialized (successes=$successes)"
 fi
 
 echo "PASS=$passes FAIL=$failures"

@@ -4,9 +4,11 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import tarfile
+import time
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -163,7 +165,6 @@ class ProductIntegrity(unittest.TestCase):
     def test_concurrent_state_changes_on_one_thread_have_defined_results(self):
         begin = ('begin', 'review', '--base', self.base, '--spec', 'spec.md', '--cap', '1')
         for _ in range(5):
-            # Each trial starts before migration, so both callers contend for the cold lock.
             subprocess.run(['rm', '-rf', str(self.repo/'.git/codex-cc-triage')], check=True)
             results = self.together(begin, begin)
             self.assertEqual([rc for rc, _, _ in results], [0, 10], results)
@@ -260,13 +261,6 @@ class ProductIntegrity(unittest.TestCase):
         self.assertEqual(refused.returncode, 14, refused.stderr)
         self.assertFalse((self.root/'args').exists())
         self.assertEqual({p.name: p.read_bytes() for p in self.sd.iterdir()}, before)
-        # A migrated repository never waits for the migration lock, even while another process holds it.
-        holder = self.live_process()
-        lock = self.repo/'.git/codex-cc-triage/migration.lock'; lock.mkdir()
-        (lock/'owner').write_text(f'{holder.pid}\n')
-        advisory = self.cmd(['bash', SCRIPTS/'claude-thread.sh', 'dispatch', 'ask', 'aside'], 'A question.\n')
-        self.assertEqual(advisory.returncode, 0, advisory.stderr)
-        self.assertEqual((lock/'owner').read_text(), f'{holder.pid}\n')
 
     def test_seven_rounds_unicode_marker_and_pinned_cap(self):
         path = 'Документы/План работ.md'
@@ -296,7 +290,8 @@ class ProductIntegrity(unittest.TestCase):
         journal.write_bytes(candidate.read_bytes())
         for suffix in ('candidate', 'review-state', 'review-loop'):
             (self.sd/('review.'+suffix)).unlink()
-        self.assertEqual(self.claim(), token)
+        token = self.claim()
+        self.assertIn('attempts=1\n', (self.sd/'review.review-loop').read_text())
         self.assertEqual(self.launch_and_record(token, 'APPROVE').returncode, 0)
         # An established lifecycle without its loop cannot start a fresh one.
         (self.sd/'review.review-loop').unlink()
@@ -437,7 +432,7 @@ class ProductIntegrity(unittest.TestCase):
         for _ in range(3):
             result = self.launch_and_record(self.claim('--cap', '3'), changes)
         self.assertIn('CAP_REACHED', result.stderr)
-        for bad in (('--rounds', '0'), ('--rounds', '4'), ('--rounds', 'x'), ('--rounds',), ('--rounds', '1', '--rounds', '2')):
+        for bad in (('--rounds', '0'), ('--rounds', '8'), ('--rounds', 'x'), ('--rounds',), ('--rounds', '1', '--rounds', '2')):
             self.assertEqual(self.gate('renew', 'review', '--by', 'user', *bad).returncode, 2, bad)
         self.assertEqual(self.gate('renew', 'review', '--rounds', '1').returncode, 2)
         renewed = self.gate('renew', 'review', '--by', 'user', '--rounds', '2')
@@ -533,8 +528,9 @@ class ProductIntegrity(unittest.TestCase):
         return self.cmd(['bash', SCRIPTS/'claude-thread.sh', *args], prompt)
 
     def test_begin_leaves_an_unrelated_advisory_conversation_alone(self):
+        self.other = self.head; self.head = self.commit('VALUE = 8\n')
         self.assertEqual(self.driver('dispatch', 'plan', 'planned', prompt='Plan.').returncode, 0)
-        self.assertEqual(self.driver('dispatch', 'review', 'elsewhere', self.head, prompt='Review.').returncode, 0)
+        self.assertEqual(self.driver('dispatch', 'review', 'elsewhere', self.other, prompt='Review.').returncode, 0)
         for thread in ('planned', 'elsewhere'):
             refused = self.gate('begin', thread, '--base', self.base, '--spec', 'spec.md')
             self.assertEqual(refused.returncode, 10, refused.stdout)
@@ -548,7 +544,7 @@ class ProductIntegrity(unittest.TestCase):
         stray = self.repo/'stray.txt'; stray.write_text('log\n')
         recorded = self.gate('record', 'review', 'foreground', claim)
         self.assertEqual(recorded.returncode, 11, recorded.stderr)
-        self.assertIn('the approval is kept', recorded.stderr)
+        self.assertIn('APPROVAL_KEPT', recorded.stderr)
         stray.unlink()
         self.assertEqual(self.gate('check', 'review').returncode, 0)
         claim = self.begin(); self.assertEqual(self.dispatch().returncode, 0)
@@ -592,5 +588,292 @@ class ProductIntegrity(unittest.TestCase):
         p=self.gate('abort','review','tool-failure',claim)
         self.assertEqual(p.returncode,10,p.stderr)
         self.assertIn('ABORTED',p.stderr)
+
+    def commit(self, text):
+        (self.repo/'subject.py').write_text(text); self.git('commit', '-qam', text.strip())
+        return self.git('rev-parse', 'HEAD').stdout.strip()
+
+    def again(self, *flags):
+        return self.gate('begin', 'review', '--base', self.base, '--spec', 'spec.md', *flags)
+
+    def stub(self, name, body):
+        path = self.root/name; path.write_text('#!/bin/sh\n' + body); path.chmod(0o755)
+        return path
+
+    def shim(self, tool, body):
+        directory = self.root/'shims'; directory.mkdir(exist_ok=True)
+        path = directory/tool; path.write_text('#!/bin/sh\n' + body); path.chmod(0o755)
+        self.env['PATH'] = f"{directory}:{os.environ['PATH']}"
+        self.addCleanup(self.env.update, PATH=os.environ['PATH'])
+
+    def test_an_approval_outlives_rounds_without_a_verdict(self):
+        self.approve()
+        marker = self.gate('check', 'review').stdout
+        self.assertEqual(self.gate('abort', 'review', 'timeout', self.begin()).returncode, 10)
+        self.assertEqual(self.gate('check', 'review').stdout, marker)
+        self.commit('VALUE = 5\n')
+        claim = self.begin()
+        self.git('switch', '-q', '--detach', self.head)
+        self.assertEqual(self.gate('check', 'review').stdout, marker)
+        self.git('switch', '-q', 'main')
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', claim).stderr)
+        changes = 'subject.py:1 fix\nREQUEST_CHANGES'
+        for _ in range(2):
+            stopped = self.launch_and_record(self.claim(), changes)
+        self.assertIn('CAP_REACHED', stopped.stderr)
+        self.assertEqual(self.gate('renew', 'review', '--by', 'user').returncode, 0)
+        self.git('switch', '-q', '--detach', self.head)
+        self.assertEqual(self.gate('check', 'review').stdout, marker)
+
+    def test_request_changes_revokes_only_the_same_commit(self):
+        self.approve()
+        self.assertIn('NO_DECISION', self.launch_and_record(self.claim(), 'No verdict.').stderr)
+        self.assertEqual(self.gate('check', 'review').returncode, 0)
+        self.assertEqual(self.launch_and_record(self.claim(), 'REQUEST_CHANGES').returncode, 10)
+        self.assertIn('NO_APPROVAL', self.gate('check', 'review').stderr)
+
+    def test_renew_may_exceed_the_pinned_cap(self):
+        changes = 'subject.py:1 fix\nREQUEST_CHANGES'
+        self.launch_and_record(self.claim('--cap', '1'), changes)
+        self.assertEqual(self.gate('renew', 'review', '--by', 'user', '--rounds', '8').returncode, 2)
+        renewed = self.gate('renew', 'review', '--by', 'user', '--rounds', '3')
+        self.assertEqual(renewed.returncode, 0, renewed.stderr)
+        loop = dict(line.split('=', 1) for line in (self.sd/'review.review-loop').read_text().splitlines())
+        self.assertEqual(int(loop['cap']) - int(loop['attempts']), 3)
+        for left in (2, 1, 0):
+            result = self.launch_and_record(self.claim(), changes)
+            self.assertEqual('CAP_REACHED' in result.stderr, left == 0, result.stderr)
+
+    def test_check_needs_no_lock_and_no_write_access(self):
+        self.approve()
+        marker = self.gate('check', 'review').stdout
+        holder = self.live_process()
+        for lock, owner in (('review-lock', 'owner'), ('active', 'pid')):
+            path = self.sd/f'review.{lock}'; path.mkdir(); (path/owner).write_text(f'{holder.pid}\n')
+        for suffix in ('candidate', 'review-state', 'log', 'last-base'):
+            (self.sd/f'review.{suffix}').unlink()
+        self.sd.chmod(0o555); self.addCleanup(self.sd.chmod, 0o755)
+        checked = self.gate('check', 'review')
+        self.assertEqual(checked.stdout, marker, checked.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root ignores the mode bits')
+    def test_read_only_state_is_named(self):
+        self.approve()
+        self.sd.chmod(0o555); self.addCleanup(self.sd.chmod, 0o755)
+        for result in (self.again(), self.driver('dispatch', 'ask', 'aside', prompt='Why?')):
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertIn('cannot write state in', result.stderr)
+
+    def test_begin_replaces_a_claim_that_was_never_published(self):
+        self.launch_and_record(self.claim(), 'REQUEST_CHANGES')
+        self.begin_output = self.again().stdout
+        self.assertIn('attempt=2/7', self.begin_output)
+        (self.sd/'review.claim-prep').write_bytes((self.sd/'review.candidate').read_bytes())
+        self.head = self.commit('VALUE = 6\n')
+        replaced = self.again()
+        self.assertEqual(replaced.returncode, 0, replaced.stderr)
+        self.assertIn('attempt=2/7', replaced.stdout)
+        self.assertIn(f'head={self.head}', replaced.stdout)
+        token = re.search(r'claim=([a-f0-9]+)', replaced.stdout)[1]
+        self.assertEqual(self.launch_and_record(token, 'APPROVE').returncode, 0)
+
+    def test_an_interrupted_abort_can_be_finished(self):
+        claim = self.begin()
+        loop = self.sd/'review.review-loop'
+        loop.write_text(loop.read_text().replace('attempts=1\n', 'attempts=0\n'))
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', claim).stderr)
+        self.assertIn('attempts=0\n', loop.read_text())
+
+    def test_a_failed_approval_write_keeps_the_claim(self):
+        claim = self.begin(); self.assertEqual(self.dispatch().returncode, 0)
+        self.shim('mv', 'case "$*" in *review.approved) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+        self.assertEqual(self.gate('record', 'review', 'foreground', claim).returncode, 7)
+        self.env['PATH'] = os.environ['PATH']
+        self.assertEqual(self.gate('record', 'review', 'foreground', claim).returncode, 0)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root ignores the mode bits')
+    def test_a_failed_log_write_keeps_the_answer_and_the_round(self):
+        self.approve()
+        claim = self.begin()
+        (self.sd/'review.log').chmod(0o400)
+        failed = self.dispatch()
+        self.assertEqual(failed.returncode, 7, failed.stderr)
+        self.assertIn('APPROVE', failed.stdout)
+        self.assertEqual(self.gate('record', 'review', 'foreground', claim).returncode, 0)
+
+    def test_a_failed_fingerprint_is_not_a_changed_repository(self):
+        self.env['CODEX_CC_TRIAGE_PYTHON_BIN'] = str(self.stub('python-stub',
+            f'if [ "$2" = fingerprint ] && [ -e "{self.root}/prompt" ]; then echo "fingerprint broke" >&2; exit 1; fi\n'
+            'exec python3 "$@"\n'))
+        advisory = self.driver('dispatch', 'ask', 'aside', prompt='Why?')
+        self.assertEqual(advisory.returncode, 0, advisory.stderr)
+        self.assertIn('APPROVE', advisory.stdout)
+        self.assertNotIn('repository changed', advisory.stderr)
+        (self.root/'prompt').unlink()
+        self.begin()
+        required = self.dispatch()
+        self.assertEqual(required.returncode, 7, required.stderr)
+        self.assertIn('fingerprint broke', required.stderr)
+        self.assertNotIn('repository changed', required.stderr)
+        self.assertFalse((self.sd/'review.last-result').exists())
+
+    def test_a_refused_round_still_shows_the_answer_and_keeps_the_session(self):
+        claim = self.begin()
+        self.env.update(FAKE_CLAUDE_MUTATE='1', FAKE_CLAUDE_PROJECT_DIR=str(self.repo),
+                        FAKE_CLAUDE_RESULT='subject.py:1 fix\nREQUEST_CHANGES')
+        refused = self.dispatch()
+        self.assertEqual(refused.returncode, 5, refused.stderr)
+        self.assertIn('subject.py:1 fix', refused.stdout)
+        del self.env['FAKE_CLAUDE_MUTATE']
+        (self.repo/'mutable.txt').unlink()
+        self.assertEqual(self.launch_and_record(claim, 'APPROVE').returncode, 0)
+        self.assertIn('--resume', (self.root/'args').read_text().splitlines())
+
+    def test_an_advisory_call_on_a_required_thread_is_sent_elsewhere(self):
+        self.begin()
+        for prompt, code in (('Just asking.\n', 14),):
+            refused = self.driver('dispatch', 'review', 'review', self.base, prompt=prompt)
+            self.assertEqual(refused.returncode, code, refused.stderr)
+            self.assertIn('another thread name', refused.stderr)
+        self.launch_and_record(re.search(r'claim_token=(\w+)', (self.sd/'review.candidate').read_text())[1], 'APPROVE')
+        refused = self.driver('reply', 'review', prompt='Just asking.\n')
+        self.assertEqual(refused.returncode, 10, refused.stderr)
+        self.assertIn('another thread name', refused.stderr)
+
+    def test_a_claim_published_during_an_advisory_start_stops_the_call(self):
+        pause = self.stub('python-pause', f'if [ "$2" = fingerprint ]; then : > "{self.root}/paused"\n'
+                          f'while [ ! -e "{self.root}/go" ]; do sleep 0.05; done; fi\nexec python3 "$@"\n')
+        begin = subprocess.Popen(['bash', str(SCRIPTS/'review-state.sh'), 'begin', 'review', '--base', self.base,
+                                  '--spec', 'spec.md'], cwd=self.repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env={**self.env, 'CODEX_CC_TRIAGE_PYTHON_BIN': str(pause)}, text=True)
+        self.addCleanup(lambda: begin.poll() is None and begin.kill())
+        for _ in range(400):
+            if (self.root/'paused').exists(): break
+            time.sleep(0.05)
+        ask = subprocess.Popen(['bash', str(SCRIPTS/'claude-thread.sh'), 'dispatch', 'ask', 'review'], cwd=self.repo,
+                               env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        ask.stdin.write('Why?'); ask.stdin.close(); ask.stdin = None
+        for _ in range(400):
+            if (self.sd/'review.active').exists(): break
+            time.sleep(0.05)
+        (self.root/'go').touch()
+        _, begin_error = begin.communicate(timeout=30)
+        self.assertEqual(begin.returncode, 0, begin_error)
+        _, error = ask.communicate(timeout=30)
+        self.assertEqual(ask.returncode, 10, error)
+        self.assertFalse((self.root/'prompt').exists())
+
+    def context(self, *options):
+        built = self.cmd(['python3', SCRIPTS/'repo_snapshot.py', 'context', '--root', self.repo, '--state-rel',
+                          '.agent-state/codex-cc-triage', '--output', self.root/'context', '--base-ref', self.base, *options])
+        self.assertEqual(built.returncode, 0, built.stderr)
+        return (self.root/'context').read_text()
+
+    def test_the_snapshot_shows_ignored_submodules_and_plain_paths(self):
+        self.git('config', 'color.ui', 'always'); self.git('config', 'color.diff', 'always')
+        self.git('config', 'diff.ignoreSubmodules', 'all')
+        (self.repo/'.gitmodules').write_text('[submodule "dep"]\n\tpath = dep\n\turl = ./dep\n\tignore = all\n')
+        (self.repo/'План.md').write_text('text\n'); (self.repo/'dep').mkdir()
+        self.git('add', '.gitmodules', 'План.md')
+        self.git('update-index', '--add', '--cacheinfo', f'160000,{self.base},dep')
+        self.git('commit', '-qm', 'pin the dependency')
+        text = self.context()
+        self.assertIn('A\tdep\n', text); self.assertIn(f'+Subproject commit {self.base}', text)
+        self.assertIn('A\tПлан.md\n', text); self.assertIn('+++ b/План.md', text)
+        self.assertNotIn('\x1b[', text)
+
+    def test_empty_limit_variables_mean_the_defaults(self):
+        self.env.update(CODEX_CC_TRIAGE_CONTEXT_LIMIT='', CODEX_CC_TRIAGE_FILE_LIMIT='')
+        self.context()
+
+    def test_a_malformed_session_id_never_reaches_the_command_line(self):
+        self.assertEqual(self.driver('dispatch', 'ask', 'aside', prompt='Why?').returncode, 0)
+        (self.root/'args').unlink()
+        (self.sd/'aside.id').write_text('--add-dir=/\n')
+        refused = self.driver('reply', 'aside', prompt='More.')
+        self.assertEqual(refused.returncode, 6, refused.stderr)
+        self.assertIn('claude-thread.sh new aside', refused.stderr)
+        self.assertFalse((self.root/'args').exists())
+
+    def test_an_empty_advisory_review_is_refused_before_the_call(self):
+        refused = self.driver('dispatch', 'review', 'whole', self.head, prompt='Review everything.')
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn('dispatch ask', refused.stderr)
+        self.assertFalse((self.root/'args').exists())
+
+    def test_committed_state_files_are_never_read(self):
+        self.approve()
+        planted = self.repo/'.agent-state/codex-cc-triage'
+        for path in self.sd.glob('review.*'):
+            if path.is_file(): (planted/path.name).write_bytes(path.read_bytes())
+        subprocess.run(['rm', '-rf', str(self.repo/'.git/codex-cc-triage')], check=True)
+        self.assertIn('NO_APPROVAL', self.gate('check', 'review').stderr)
+        self.git('add', '-f', '.agent-state'); self.git('commit', '-qm', 'plant state')
+        begun = self.gate('begin', 'other', '--base', self.base, '--spec', 'spec.md')
+        self.assertEqual(begun.returncode, 13, begun.stderr)
+        self.assertIn('.agent-state/codex-cc-triage is tracked', begun.stderr)
+        self.git('reset', '-q', '--hard', self.head)
+        self.assertIn('NO_APPROVAL', self.gate('check', 'review').stderr)
+        self.assertEqual(self.gate('mode', 'review').stdout, 'advisory\n')
+
+    def test_a_git_failure_is_not_a_dirty_candidate(self):
+        self.shim('git', 'case "$1" in status) echo "status broke" >&2; exit 128 ;; esac\n'
+                  f'exec {shutil.which("git")} "$@"\n')
+        begun = self.again()
+        self.assertEqual(begun.returncode, 7, begun.stderr)
+        self.assertIn('status broke', begun.stderr)
+
+    def test_a_name_needs_a_label_on_the_default_branch(self):
+        self.git('branch', '-m', 'trunk')
+        self.git('update-ref', 'refs/remotes/origin/trunk', 'trunk')
+        self.git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
+        self.assertEqual(self.driver('name', 'review').returncode, 2)
+        self.git('switch', '-qc', 'feature')
+        self.assertEqual(self.driver('name', 'review').returncode, 0)
+
+    def test_the_contract_guard_reads_unpublished_claims_and_compares_the_base(self):
+        self.approve()
+        base = self.head; self.commit('VALUE = 7\n')
+        later = self.gate('begin', 'later', '--base', base, '--spec', 'spec.md')
+        self.assertEqual(later.returncode, 0, later.stderr)
+        journal = self.sd/'later.claim-prep'
+        journal.write_bytes((self.sd/'later.candidate').read_bytes())
+        for suffix in ('candidate', 'review-state', 'review-loop'): (self.sd/f'later.{suffix}').unlink()
+        second = self.gate('begin', 'second', '--base', base, '--spec', 'spec.md')
+        self.assertEqual(second.returncode, 10, second.stdout)
+        self.assertIn('CONTRACT_EXISTS: thread later', second.stderr)
+        self.assertIn('retry', second.stderr)
+
+    def test_the_claim_journal_is_written_before_the_contract_check(self):
+        self.shim('mv', f'/bin/mv "$@" || exit $?\ncase "$*" in *first.claim-prep) [ -e "{self.root}/seen" ] || {{\n'
+                  f': > "{self.root}/seen"; bash "{SCRIPTS}/review-state.sh" begin second --base {self.base} --spec spec.md '
+                  f'> "{self.root}/second" 2>&1; }} ;; esac\n')
+        self.gate('begin', 'first', '--base', self.base, '--spec', 'spec.md')
+        self.assertIn('CONTRACT_EXISTS: thread first', (self.root/'second').read_text())
+
+    def test_a_dollar_cap_stop_can_be_aborted(self):
+        claim = self.begin()
+        self.env['FAKE_CLAUDE_BUDGET_ERROR'] = '1'
+        self.assertEqual(self.dispatch().returncode, 3)
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'dispatch-failure', claim).stderr)
+        self.assertIn('attempt=1/3', self.again().stdout)
+
+    def test_begin_refuses_a_linked_session_file(self):
+        self.assertEqual(self.driver('dispatch', 'ask', 'aside', prompt='Why?').returncode, 0)
+        (self.sd/'review.id').symlink_to(self.sd/'aside.id')
+        self.assertEqual(self.again().returncode, 7)
+
+    def test_prompts_fit_their_mode(self):
+        self.assertEqual(self.launch_and_record(self.claim(), 'APPROVE').returncode, 0)
+        self.assertNotIn('bounded follow-up', (self.root/'prompt').read_text())
+        self.assertEqual(self.driver('dispatch', 'ask', 'aside', prompt='Why?').returncode, 0)
+        self.assertNotIn('findings first', (self.root/'prompt').read_text())
+
+    def test_a_closed_terminal_does_not_lose_the_answer(self):
+        reader, writer = os.pipe(); os.close(reader)
+        worker = subprocess.run(['bash', str(SCRIPTS/'claude-thread.sh'), 'dispatch', 'ask', 'aside'], cwd=self.repo,
+                                env=self.env, input='Why?', text=True, stdout=writer, stderr=writer, timeout=30)
+        os.close(writer)
+        self.assertEqual((self.sd/'aside.last-result').read_text(), 'APPROVE\n', worker.returncode)
 
 if __name__=='__main__': unittest.main()

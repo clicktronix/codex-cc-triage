@@ -1,6 +1,6 @@
 interface:
   display_name: "Claude Reply"
-  short_description: "Continue an existing Claude second-opinion thread"
+  short_description: "Continue an existing Claude thread"
   default_prompt: "Use $codex-cc-triage:claude-reply to continue this Claude thread."
 
 policy:

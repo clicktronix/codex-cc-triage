@@ -1,6 +1,6 @@
 ---
 name: claude-plan
-description: Stress-test a proposed implementation plan or architecture with Claude when the task requests or authorizes an independent planning opinion.
+description: Stress-test a proposed implementation plan or architecture with Claude on the user's request or when the owning workflow's review step requires it.
 ---
 
 # Claude Plan
@@ -8,9 +8,9 @@ description: Stress-test a proposed implementation plan or architecture with Cla
 Read the plan, constraints, existing evidence and relevant repository rules. Follow the [ownership and dispatch rules](../references/ownership.md). Send the decisions that require scrutiny, affected boundaries and what would falsify the approach.
 
 ```bash
-bash "<plugin-root>/scripts/claude-thread.sh" dispatch plan "<thread>" <<'CODEX_CC_TRIAGE_PROMPT'
+bash "<plugin-root>/scripts/claude-thread.sh" dispatch plan "<thread>" <<'<DELIMITER>'
 <plan, decisions to scrutinize and what would falsify them>
-CODEX_CC_TRIAGE_PROMPT
+<DELIMITER>
 ```
 
-Validate each objection against code or current primary sources. When a revised plan needs another assessment, reuse the thread. Finish when no material objection remains, or at the round limit: five rounds for a new iterative plan, fewer when the user sets fewer. `--once` and `--oneshot` both finish after the first response. Report the recommendation, remaining uncertainty and, for persistent sessions, the thread name.
+Validate each objection against code or current primary sources. When a revised plan needs another assessment, reuse the thread. Finish when no material objection remains, after five rounds per thread unless the user sets another number, or after the first response with `--once` or `--oneshot`. Report the recommendation, remaining uncertainty and, for persistent sessions, the thread name.

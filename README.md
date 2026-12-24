@@ -68,7 +68,7 @@ Another tool can drive a required review through `plugins/codex-cc-triage/script
 | `header <thread>` | The four scope lines that open the review request |
 | `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval. Exit 11 has two meanings, named first on stderr: `APPROVAL_KEPT`, the approval is saved but the checkout is not the approved clean commit; `STALE`, the result does not belong to the claim and the round is used |
 | `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round without a saved result; exits 10 with `ABORTED`. The reason is only recorded |
-| `check <thread>` | The marker, while the approval covers the clean `HEAD`, on any branch. Needs no write access. An approval stays valid for its commit until a `REQUEST_CHANGES` for that commit or a newer approval is recorded |
+| `check <thread>` | The marker, while the approval covers the clean `HEAD`, on any branch. Needs no write access. A thread keeps only its latest approval, and it stays valid until Claude answers again for the same commit |
 | `renew <thread> --by <who> [--rounds 1..7]` | Once the cap is used up and no approval covers `HEAD`, allows exactly `--rounds` more rounds on the same thread, the whole cap by default; a number above the cap raises the cap. Prints `RENEWED thread=<thread> attempts=<n>/<cap> authorized_by=<who>`, where `cap` minus `n` rounds remain |
 | `mode <thread>` | `required` or `advisory` |
 

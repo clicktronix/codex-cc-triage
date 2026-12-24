@@ -625,12 +625,53 @@ class ProductIntegrity(unittest.TestCase):
         self.git('switch', '-q', '--detach', self.head)
         self.assertEqual(self.gate('check', 'review').stdout, marker)
 
-    def test_request_changes_revokes_only_the_same_commit(self):
+    def test_an_answer_withdraws_only_the_approval_of_its_commit(self):
         self.approve()
-        self.assertIn('NO_DECISION', self.launch_and_record(self.claim(), 'No verdict.').stderr)
-        self.assertEqual(self.gate('check', 'review').returncode, 0)
+        marker = self.gate('check', 'review').stdout
+        self.env['FAKE_CLAUDE_FAIL'] = '1'
+        claim = self.begin()
+        self.assertEqual(self.dispatch().returncode, 3)
+        del self.env['FAKE_CLAUDE_FAIL']
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'dispatch-failure', claim).stderr)
+        self.assertEqual(self.gate('check', 'review').stdout, marker)
+        self.commit('VALUE = 9\n')
         self.assertEqual(self.launch_and_record(self.claim(), 'REQUEST_CHANGES').returncode, 10)
+        self.git('switch', '-q', '--detach', self.head)
+        self.assertEqual(self.gate('check', 'review').stdout, marker)
+
+    def test_an_unrecorded_answer_withdraws_the_approval(self):
+        self.approve()
+        self.begin()
+        self.env['FAKE_CLAUDE_RESULT'] = 'REQUEST_CHANGES'
+        self.assertEqual(self.dispatch().returncode, 0)
         self.assertIn('NO_APPROVAL', self.gate('check', 'review').stderr)
+
+    def test_an_unsaved_answer_withdraws_the_approval(self):
+        self.approve()
+        claim = self.begin()
+        self.env['FAKE_CLAUDE_RESULT'] = 'REQUEST_CHANGES'
+        self.shim('mv', 'case "$*" in *review.last-result) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+        self.assertEqual(self.dispatch().returncode, 7)
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'tool-failure', claim).stderr)
+        self.assertIn('NO_APPROVAL', self.gate('check', 'review').stderr)
+
+    def test_a_malformed_verdict_withdraws_the_approval(self):
+        self.approve()
+        self.assertIn('NO_DECISION', self.launch_and_record(self.claim(), '**REQUEST_CHANGES**').stderr)
+        self.assertIn('NO_APPROVAL', self.gate('check', 'review').stderr)
+        self.assertEqual(self.launch_and_record(self.claim(), 'APPROVE').returncode, 0)
+
+    def test_a_required_round_covers_an_empty_net_diff(self):
+        (self.repo/'subject.py').write_text('VALUE = 1\n'); self.git('commit', '-qam', 'revert')
+        self.assertEqual(self.launch_and_record(self.claim(), 'APPROVE').returncode, 0)
+
+    def test_a_different_cap_is_answered_with_the_current_one(self):
+        self.launch_and_record(self.claim('--cap', '1'), 'REQUEST_CHANGES')
+        self.assertEqual(self.gate('renew', 'review', '--by', 'user', '--rounds', '3').returncode, 0)
+        refused = self.again('--cap', '1')
+        self.assertEqual(refused.returncode, 10, refused.stdout)
+        self.assertIn('the cap of this thread is 3', refused.stderr)
+        self.assertNotIn('reset', refused.stderr)
 
     def test_renew_may_exceed_the_pinned_cap(self):
         changes = 'subject.py:1 fix\nREQUEST_CHANGES'

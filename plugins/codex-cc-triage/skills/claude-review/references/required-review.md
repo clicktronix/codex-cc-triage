@@ -4,7 +4,7 @@ Use `--required --base <ref> --spec <repo-relative-path> --thread <name> [--cap 
 
 ## Claim
 
-Resolve the base to a literal commit and use a tracked spec. Add `--cap <n>` only when the user set one.
+Resolve the base to a literal commit and use a tracked spec. Add `--cap <n>` only to the first claim of a thread, when the user set one.
 
 ```bash
 bash "<plugin-root>/scripts/review-state.sh" begin "<thread>" --base "<base-sha>" --spec '<spec-path>'
@@ -49,7 +49,7 @@ bash "<plugin-root>/scripts/review-state.sh" record "<thread>" foreground "<clai
 - Exit 11 `STALE (<reason>)`: the answer does not belong to this claim and the round is used. Begin a new one.
 - Exit 11 with the approval kept, also from `check`: run `check` from a clean checkout of the commit it names; a detached worktree works.
 
-An approval covers one commit and stays valid until a recorded `REQUEST_CHANGES` covers the same commit. Any other commit needs its own round, including a merge of an advanced target: name the merged range in the request.
+A thread keeps only its latest approval, and it stays valid until Claude answers again for the same commit. Any other commit needs its own round, including a merge of an advanced target: name the merged range in the request.
 
 ## Next round
 

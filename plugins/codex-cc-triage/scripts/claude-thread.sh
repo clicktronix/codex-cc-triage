@@ -610,6 +610,12 @@ worktree_fingerprint() {
   fi
 }
 
+withdraw_approval() {
+  local approved="$STATE_DIR/$1.approved" head
+  head="$(sed -n 's/^head=//p' "$STATE_DIR/$1.candidate" | head -1)"
+  [ "$(sed -n 's/^head=//p' "$approved" 2>/dev/null | head -1)" != "$head" ] || rm -f "$approved"
+}
+
 run_claude() {
   local mode="$1"
   local thread="$2"
@@ -621,7 +627,7 @@ run_claude() {
   local context_file="$CONTEXT_DIR/$thread.context.md"
   local existing_id existing_mode comparison stored_base resolved_target before after recovery
   local role_prompt findings full_prompt
-  local claude_rc parse_rc returned_id result metadata required=false refused=0 refusal
+  local claude_rc parse_rc returned_id result metadata required=false answered refused=0 refusal
   existing_id="$(cat "$id_file" 2>/dev/null || true)"
   existing_mode="$(cat "$mode_file" 2>/dev/null || true)"
   assert_thread_files_safe "$thread"
@@ -705,7 +711,7 @@ run_claude() {
     case "$?" in
       0) ;;
       3)
-        [ -n "$existing_id" ] \
+        $required || [ -n "$existing_id" ] \
           || die 2 "nothing to review against $target_ref; pass an earlier base, or ask about the whole repository with dispatch ask"
         ;;
       *) die 7 "failed to build review context" ;;
@@ -804,25 +810,16 @@ End with one line containing only APPROVE or REQUEST_CHANGES, without formatting
     -- "$CLAUDE_BIN" "$@"
   claude_rc=$?
 
-  if ! after="$(worktree_fingerprint)"; then
-    refused=7; refusal="failed to fingerprint the repository after the Claude call"
-  elif [ "$after" != "$before" ]; then
-    refused=5; refusal="repository changed during the Claude call"
-  fi
-  if [ "$refused" -ne 0 ] && ! $required; then
-    echo "codex-cc-triage: $refusal; the answer may describe the earlier state" >&2
-    refused=0
-  fi
-
   if [ "$claude_rc" -ne 0 ]; then
-    persist_failure "$thread" "$mode"
     if [ "$claude_rc" -eq 124 ] \
       && [ "$(cat "$TIMEOUT_STATUS" 2>/dev/null)" = "timeout" ]; then
+      persist_failure "$thread" "$mode"
       $ONESHOT && die 3 "ephemeral Claude call timed out after $TIMEOUT_SECONDS seconds"
       die 3 "Claude timed out after $TIMEOUT_SECONDS seconds; inspect $STATE_DIR/$thread.last-error.*"
     fi
     if [ "$claude_rc" -eq 125 ] \
       && [ "$(cat "$TIMEOUT_STATUS" 2>/dev/null)" = "termination-failed" ]; then
+      persist_failure "$thread" "$mode"
       $ONESHOT && die 3 "ephemeral Claude timeout cleanup could not confirm process-group termination"
       die 3 "Claude timeout cleanup could not confirm process-group termination; inspect $STATE_DIR/$thread.last-error.*"
     fi
@@ -834,6 +831,26 @@ End with one line containing only APPROVE or REQUEST_CHANGES, without formatting
     --result-output "$PARSED_RESULT" \
     --meta-output "$PARSED_META"
   parse_rc=$?
+  # An answer for the approved commit withdraws its approval before any step that can fail;
+  # recording APPROVE writes it again. Output that cannot be read may hold a verdict too.
+  answered=false
+  case "$claude_rc:$parse_rc" in
+    *:0) answered=true ;;
+    0:2|0:3) ;;
+    0:*) [ ! -s "$RAW_JSON" ] || answered=true ;;
+  esac
+  if $required && $answered && ! withdraw_approval "$thread"; then
+    refused=7; refusal="cannot withdraw the earlier approval of this commit"
+  elif ! after="$(worktree_fingerprint)"; then
+    refused=7; refusal="failed to fingerprint the repository after the Claude call"
+  elif [ "$after" != "$before" ]; then
+    refused=5; refusal="repository changed during the Claude call"
+  fi
+  if [ "$refused" -ne 0 ] && ! $required; then
+    echo "codex-cc-triage: $refusal; the answer may describe the earlier state" >&2
+    refused=0
+  fi
+
   if [ "$parse_rc" -eq 3 ]; then
     $ONESHOT && die 3 "ephemeral Claude call reached budget limit${BUDGET:+ (\$$BUDGET)}, review incomplete"
     persist_failure "$thread" "$mode"
@@ -852,6 +869,7 @@ End with one line containing only APPROVE or REQUEST_CHANGES, without formatting
     die 3 "Claude reached budget limit${BUDGET:+ (\$$BUDGET)}; session '$returned_id' and pinned base retained, review incomplete. Continue on this thread; inspect $STATE_DIR/$thread.last-error.*"
   fi
   if [ "$claude_rc" -ne 0 ]; then
+    persist_failure "$thread" "$mode"
     $ONESHOT && die 3 "ephemeral Claude call exited $claude_rc"
     die 3 "Claude exited $claude_rc; inspect $STATE_DIR/$thread.last-error.*"
   fi

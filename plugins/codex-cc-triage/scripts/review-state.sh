@@ -434,8 +434,9 @@ case "$VERB" in
       case "$LOOP_CAP" in [1-7]) ;; *) die 7 "invalid required review loop cap" ;; esac
       [ "$LOOP_BASE" = "$BASE_SHA" ] \
         && [ "$(tracked_spec "$LOOP_SPEC")" = "$SPEC_PATH" ] \
-        && [ "$LOOP_CAP" = "$CAP" ] \
-        || die 10 "REVIEW_CONTRACT_CHANGED: restore the pinned base, spec and cap; if the user agreed to change them, reset the thread with claude-thread.sh new $THREAD"
+        || die 10 "REVIEW_CONTRACT_CHANGED: restore the pinned base and spec; if the user agreed to change them, reset the thread with claude-thread.sh new $THREAD"
+      [ "$LOOP_CAP" = "$CAP" ] \
+        || die 10 "REVIEW_CONTRACT_CHANGED: the cap of this thread is $LOOP_CAP; run begin without --cap"
     else
       [ ! -s "$STATE_DIR/$THREAD.id" ] \
         || { [ "$(cat "$STATE_DIR/$THREAD.mode" 2>/dev/null)" = review ] \
@@ -520,7 +521,6 @@ case "$VERB" in
         bash "$SELF_DIR/review-state.sh" check "$THREAD"
         ;;
       REQUEST_CHANGES)
-        ! approval_covers "$C_HEAD" || rm -f "$APPROVED" || die 7 "cannot withdraw the approval"
         if [ "$ATTEMPT" -ge "$C_CAP" ]; then
           write_state CAP_REACHED REQUEST_CHANGES cap
           die 10 "CAP_REACHED: blocking findings remain after $C_CAP attempt(s)"

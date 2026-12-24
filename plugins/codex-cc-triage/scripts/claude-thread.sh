@@ -799,9 +799,9 @@ End with one line containing only APPROVE or REQUEST_CHANGES, without formatting
     set -- "$@" --name "codex-cc-triage:$thread"
   fi
 
-  # From here a closed terminal must not cost the answer. The runner still stops Claude when the
-  # whole group is hung up.
-  trap '' HUP PIPE
+  # From here a signal to this script or a closed terminal must not cost the answer. The runner
+  # still stops Claude when the whole group gets the signal.
+  trap '' HUP INT TERM PIPE
   printf '%s' "$full_prompt" | "$PYTHON_BIN" "$TIMEOUT_RUNNER" \
     --timeout "$TIMEOUT_SECONDS" \
     --stdout "$RAW_JSON" \
@@ -809,21 +809,6 @@ End with one line containing only APPROVE or REQUEST_CHANGES, without formatting
     --status "$TIMEOUT_STATUS" \
     -- "$CLAUDE_BIN" "$@"
   claude_rc=$?
-
-  if [ "$claude_rc" -ne 0 ]; then
-    if [ "$claude_rc" -eq 124 ] \
-      && [ "$(cat "$TIMEOUT_STATUS" 2>/dev/null)" = "timeout" ]; then
-      persist_failure "$thread" "$mode"
-      $ONESHOT && die 3 "ephemeral Claude call timed out after $TIMEOUT_SECONDS seconds"
-      die 3 "Claude timed out after $TIMEOUT_SECONDS seconds; inspect $STATE_DIR/$thread.last-error.*"
-    fi
-    if [ "$claude_rc" -eq 125 ] \
-      && [ "$(cat "$TIMEOUT_STATUS" 2>/dev/null)" = "termination-failed" ]; then
-      persist_failure "$thread" "$mode"
-      $ONESHOT && die 3 "ephemeral Claude timeout cleanup could not confirm process-group termination"
-      die 3 "Claude timeout cleanup could not confirm process-group termination; inspect $STATE_DIR/$thread.last-error.*"
-    fi
-  fi
 
   "$PYTHON_BIN" "$PARSER" \
     --input "$RAW_JSON" \
@@ -870,6 +855,16 @@ End with one line containing only APPROVE or REQUEST_CHANGES, without formatting
   fi
   if [ "$claude_rc" -ne 0 ]; then
     persist_failure "$thread" "$mode"
+    if [ "$claude_rc" -eq 124 ] \
+      && [ "$(cat "$TIMEOUT_STATUS" 2>/dev/null)" = "timeout" ]; then
+      $ONESHOT && die 3 "ephemeral Claude call timed out after $TIMEOUT_SECONDS seconds"
+      die 3 "Claude timed out after $TIMEOUT_SECONDS seconds; inspect $STATE_DIR/$thread.last-error.*"
+    fi
+    if [ "$claude_rc" -eq 125 ] \
+      && [ "$(cat "$TIMEOUT_STATUS" 2>/dev/null)" = "termination-failed" ]; then
+      $ONESHOT && die 3 "ephemeral Claude timeout cleanup could not confirm process-group termination"
+      die 3 "Claude timeout cleanup could not confirm process-group termination; inspect $STATE_DIR/$thread.last-error.*"
+    fi
     $ONESHOT && die 3 "ephemeral Claude call exited $claude_rc"
     die 3 "Claude exited $claude_rc; inspect $STATE_DIR/$thread.last-error.*"
   fi

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import tarfile
@@ -660,6 +661,64 @@ class ProductIntegrity(unittest.TestCase):
         self.assertIn('NO_DECISION', self.launch_and_record(self.claim(), '**REQUEST_CHANGES**').stderr)
         self.assertIn('NO_APPROVAL', self.gate('check', 'review').stderr)
         self.assertEqual(self.launch_and_record(self.claim(), 'APPROVE').returncode, 0)
+
+    def test_an_answer_before_a_timeout_withdraws_the_approval(self):
+        self.approve()
+        fake = self.env['CODEX_CC_TRIAGE_CLAUDE_BIN']
+        self.env['CODEX_CC_TRIAGE_CLAUDE_BIN'] = str(self.stub('slow-claude',
+            f'"{fake}" "$@"; rc=$?\n[ "$1" != -p ] || sleep 60\nexit $rc\n'))
+        self.env.update(CODEX_CC_TRIAGE_TIMEOUT_SECONDS='4', FAKE_CLAUDE_RESULT='REQUEST_CHANGES')
+        claim = self.begin()
+        stopped = self.dispatch()
+        self.assertEqual(stopped.returncode, 3, stopped.stderr)
+        self.assertIn('timed out', stopped.stderr)
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', claim).stderr)
+        self.assertIn('NO_APPROVAL', self.gate('check', 'review').stderr)
+
+    def test_a_timeout_without_an_answer_keeps_the_approval(self):
+        self.approve()
+        marker = self.gate('check', 'review').stdout
+        self.env.update(CODEX_CC_TRIAGE_TIMEOUT_SECONDS='4', FAKE_CLAUDE_SLEEP_SECONDS='60')
+        claim = self.begin()
+        self.assertEqual(self.dispatch().returncode, 3)
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', claim).stderr)
+        self.assertEqual(self.gate('check', 'review').stdout, marker)
+
+    def signalled_dispatch(self, signum, group):
+        (self.root/'prompt').unlink(missing_ok=True)
+        worker = subprocess.Popen(['bash', str(SCRIPTS/'claude-thread.sh'), 'dispatch', 'review', 'review', self.base],
+                                  cwd=self.repo, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True, start_new_session=True)
+        self.addCleanup(lambda: worker.poll() is None and worker.kill())
+        worker.stdin.write(self.prompt); worker.stdin.close(); worker.stdin = None
+        for _ in range(400):
+            if (self.root/'prompt').exists(): break
+            time.sleep(0.05)
+        started = time.monotonic()
+        (os.killpg if group else os.kill)(worker.pid, signum)
+        out, err = worker.communicate(timeout=60)
+        return worker.returncode, out, err, time.monotonic() - started
+
+    def test_a_signal_to_the_driver_alone_keeps_the_answer(self):
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signum=signum):
+                self.env.update(FAKE_CLAUDE_RESULT='APPROVE'); self.approve()
+                self.env.update(FAKE_CLAUDE_RESULT='REQUEST_CHANGES', FAKE_CLAUDE_SLEEP_SECONDS='3')
+                claim = self.begin()
+                code, out, err, _ = self.signalled_dispatch(signum, group=False)
+                del self.env['FAKE_CLAUDE_SLEEP_SECONDS']
+                self.assertEqual(code, 0, err)
+                self.assertIn('REQUEST_CHANGES', out)
+                self.assertIn('NO_APPROVAL', self.gate('check', 'review').stderr)
+                self.assertIn('REQUEST_CHANGES', self.gate('record', 'review', 'foreground', claim).stderr)
+                self.driver('new', 'review')
+
+    def test_a_signal_to_the_group_stops_claude(self):
+        self.begin()
+        self.env['FAKE_CLAUDE_SLEEP_SECONDS'] = '40'
+        code, out, _, seconds = self.signalled_dispatch(signal.SIGTERM, group=True)
+        self.assertNotEqual(code, 0); self.assertEqual(out, '')
+        self.assertLess(seconds, 20)
 
     def test_a_required_round_covers_an_empty_net_diff(self):
         (self.repo/'subject.py').write_text('VALUE = 1\n'); self.git('commit', '-qam', 'revert')

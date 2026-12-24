@@ -1,8 +1,6 @@
 # codex-cc-triage
 
-A Codex plugin for bounded, read-only Claude opinions. The owning agent chooses the skill from the task, checks the evidence and controls delivery. A requested Claude opinion or an existing external-review agreement supplies the authority for the call.
-
-Since 0.8.0 every skill allows implicit invocation, so Codex can pick one from the task; an opinion still starts only on the user's request or a required review step, because it sends repository content to another provider.
+A Codex plugin for bounded, read-only Claude opinions. The owning agent chooses the skill from the task and checks the evidence. Every skill allows implicit invocation; [the ownership rules](plugins/codex-cc-triage/skills/references/ownership.md) say when an opinion may start.
 
 ## Install
 
@@ -31,19 +29,17 @@ $codex-cc-triage:claude-reply re-evaluate the transaction after the fix
 $codex-cc-triage:claude-thread status
 ```
 
-A persistent advisory call resumes the same Claude session. Use `--once` for a single pass with history and `--oneshot` for one ephemeral answer. Codex can follow a long advisory call through its process handle. Required review and branch snapshots need Git. Standalone advisory conversations use a separate context for each directory.
+A persistent advisory call resumes the same Claude session. Ask a skill for `--once` to make one call on the persistent thread or `--oneshot` for one answer without a saved thread. Required review and branch snapshots need Git. Standalone advisory conversations use a separate context for each directory.
 
 ## Required review and evidence
 
-A new required review allows seven rounds; `--cap 1..7` sets fewer. A thread keeps its pinned base, spec and cap. One line of commits has one thread per base and spec: `begin` on a second thread answers `CONTRACT_EXISTS` with the name of the first while the first one's last candidate is `HEAD` or its ancestor. Each `begin` claims one round, and an abort before any result returns it, except after a dollar-cap stop, which uses the round. At `CAP_REACHED` more rounds need the user's authorization and `review-state.sh renew`.
-
-Record the foreground result against its claim **before editing or committing**. The driver checks the actual comparison base, clean candidate, tree, fingerprint, spec, prompt and round. Only a current approval produces `CODEX_CC_REQUIRED_REVIEW APPROVE`. A reviewer timeout, a response stopped by the dollar cap or an unresolved finding leaves delivery pending. See [the exact protocol](plugins/codex-cc-triage/skills/claude-review/references/required-review.md) and [recovery](plugins/codex-cc-triage/skills/claude-thread/SKILL.md#recovery).
+A required review ties Claude's verdict to one clean commit, a pinned base and spec, and a limited number of rounds; more rounds need the user's authorization. Only a recorded approval of the exact commit produces `CODEX_CC_REQUIRED_REVIEW APPROVE`. A timeout, a response stopped by the dollar cap or an unresolved finding leaves delivery pending. See [the exact protocol](plugins/codex-cc-triage/skills/claude-review/references/required-review.md) and [recovery](plugins/codex-cc-triage/skills/claude-thread/SKILL.md#recovery).
 
 ## Claude's access and state
 
-The child runs with `--safe-mode`, `--permission-mode dontAsk`, `--strict-mcp-config` and the built-in Read, Glob and Grep tools. Codex gathers web, test, browser and database evidence within its own task permissions. A review request includes committed, staged, unstaged and untracked changes. An oversized context fails before the model call. When the worktree changes during the call, an advisory answer comes with a warning and a required round is refused.
+The child runs with `--safe-mode`, `--permission-mode dontAsk`, `--strict-mcp-config` and the built-in Read, Glob and Grep tools. A review request includes committed, staged, unstaged and untracked changes. An oversized context fails before the model call. When the worktree changes during the call, an advisory answer comes with a warning and a required round is refused.
 
-Git thread state lives under `<git-common-dir>/codex-cc-triage/threads/` so named sessions survive worktree removal. The disposable Git context is self-ignored under `.agent-state/codex-cc-triage/`. Legacy state migration preserves its source. Status and recovery retain the known session ID and partial diagnostics after a response stopped by the dollar cap. Reset archives the named thread. Inspect archives before disposal.
+Thread state, including prompts and answers, lives under `<git-common-dir>/codex-cc-triage/threads/`, so named sessions survive worktree removal. The review context is written to the self-ignored `.agent-state/codex-cc-triage/`. A reset archives the thread; inspect archives before deleting them.
 
 ## Configuration
 

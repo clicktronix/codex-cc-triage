@@ -64,21 +64,23 @@ Run `bash tests/run.sh` for the offline regression suite.
 
 ## Contract for callers
 
-Another tool can drive a required review through `plugins/codex-cc-triage/scripts/review-state.sh` without this plugin knowing it. These verbs, their exit codes and the marker line are a public contract.
+Another tool can drive a required review through `plugins/codex-cc-triage/scripts/review-state.sh` without this plugin knowing it. These verbs, their exit codes, the marker line and the variable `CODEX_CC_TRIAGE_PROJECT_DIR`, which names the checkout when it is not the current directory, are a public contract.
 
 | Verb | Result |
 | --- | --- |
-| `begin <thread> --base <ref> --spec <path> [--cap 1..7]` | Claims a round: `PENDING head=<sha> tree=<sha> fingerprint=<sha256> claim=<token> attempt=<n>/<cap>`. A refusal at the cap keeps a recorded approval |
+| `begin <thread> --base <ref> --spec <path> [--cap 1..7]` | Claims a round: `PENDING head=<sha> tree=<sha> fingerprint=<sha256> claim=<token> attempt=<n>/<cap>`. Replaces a claim that an interrupted `begin` never published |
 | `header <thread>` | The four scope lines that open the review request |
-| `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval. Exits 11 with the approval kept when the checkout is no longer the approved clean commit |
-| `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round that produced no result, except after a dollar-cap stop; exits 10 with `ABORTED` |
-| `check <thread>` | The marker, while the approval covers the clean `HEAD`, on any branch |
-| `renew <thread> --by <who> [--rounds 1..cap]` | Once the cap is used up and no approval covers `HEAD`, allows that many more rounds on the same thread, the whole cap by default: `RENEWED thread=<thread> attempts=<used>/<cap> authorized_by=<who>` |
+| `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval. Exit 11 has two meanings, named first on stderr: `APPROVAL_KEPT`, the approval is saved but the checkout is not the approved clean commit; `STALE`, the result does not belong to the claim and the round is used |
+| `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round without a saved result; exits 10 with `ABORTED`. The reason is only recorded |
+| `check <thread>` | The marker, while the approval covers the clean `HEAD`, on any branch. Needs no write access. An approval stays valid for its commit until a `REQUEST_CHANGES` for that commit or a newer approval is recorded |
+| `renew <thread> --by <who> [--rounds 1..7]` | Once the cap is used up and no approval covers `HEAD`, allows exactly `--rounds` more rounds on the same thread, the whole cap by default; a number above the cap raises the cap. Prints `RENEWED thread=<thread> attempts=<n>/<cap> authorized_by=<who>`, where `cap` minus `n` rounds remain |
 | `mode <thread>` | `required` or `advisory` |
 
 The request goes to `scripts/claude-thread.sh dispatch review <thread> <base>` on stdin and must start with the `header` lines.
 
-Exit codes: 0 for `begin`, `header`, `mode`, `renew`, and `record` or `check` with the marker; 2 usage, including a base equal to the candidate; 7 state or runtime failure, with a pending claim kept for retry; 10 refused by the lifecycle (`PENDING`, `REQUEST_CHANGES`, `NO_DECISION`, `CAP_REACHED`, `CONTRACT_EXISTS`, `RENEW_REFUSED`, `NO_APPROVAL`, `INVALID_CLAIM_STATE` and similar, named on stderr); 11 `STALE`; 13 the candidate is not clean or the spec is untracked or a symlink; 14 the request does not start with the `header` lines.
+`review-state.sh` exit codes: 0 for `begin`, `header`, `mode`, `renew`, and `record` or `check` with the marker; 2 usage, including a base equal to the candidate; 7 state or runtime failure, with a pending claim kept for retry; 10 refused by the lifecycle (`PENDING`, `REQUEST_CHANGES`, `NO_DECISION`, `CAP_REACHED`, `CONTRACT_EXISTS`, `RENEW_REFUSED`, `NO_APPROVAL`, `INVALID_CLAIM_STATE` and similar, named on stderr); 11 `APPROVAL_KEPT` or `STALE`; 13 the candidate is not clean or the spec is untracked or a symlink; 14 the request does not start with the `header` lines.
+
+`dispatch` also exits 3 Claude failed, timed out or reached the dollar cap; 4 unusable output; 5 the repository changed during the call; 6 the thread does not fit the request; 8 the repository changed while the context was built; 9 a missing prerequisite. After 3, 4 or 5 no verdict is saved: dispatch again on the claim or abort it. A required answer refused with 5 or 7 is still printed.
 
 The approval marker is one line:
 

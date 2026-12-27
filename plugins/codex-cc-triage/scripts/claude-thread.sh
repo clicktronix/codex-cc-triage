@@ -46,6 +46,7 @@ cd "$ROOT" 2>/dev/null || die 7 "cannot enter project directory '$ROOT'"
 GIT_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || GIT_ROOT=""
 [ -z "$GIT_ROOT" ] || cd "$GIT_ROOT" || die 7 "cannot enter repository root"
 ROOT="$(pwd -P)" || die 7 "cannot canonicalize project directory"
+export CODEX_CC_TRIAGE_PROJECT_DIR="$ROOT"
 REQUIRED_RUNTIME=false
 [ -z "$GIT_ROOT" ] || REQUIRED_RUNTIME=true
 

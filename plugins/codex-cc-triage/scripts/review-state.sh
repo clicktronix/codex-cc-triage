@@ -44,6 +44,7 @@ if ! ROOT="$(git rev-parse --show-toplevel 2>/dev/null)"; then
 fi
 cd "$ROOT" || die 7 "cannot enter repository root"
 ROOT="$(pwd -P)" || die 7 "cannot canonicalize repository root"
+export CODEX_CC_TRIAGE_PROJECT_DIR="$ROOT"
 case "$VERB" in
   mode|header|preflight|check) STATE_DIR="$(bash "$STATE_HELPER" --read-only)" || exit $? ;;
   *) STATE_DIR="$(bash "$STATE_HELPER")" || exit $? ;;
@@ -203,9 +204,11 @@ try:
 except (OSError, UnicodeError):
     raise SystemExit(1)
 verdicts = []
-last_outside_fence = None
+last_line = None
 fence = None
 for raw in lines:
+    if raw.strip():
+        last_line = raw.rstrip()
     marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", raw)
     if marker:
         sequence, rest = marker.groups()
@@ -222,10 +225,9 @@ for raw in lines:
     if not raw.strip():
       continue
     raw = raw.rstrip()
-    last_outside_fence = raw
     if raw in {"APPROVE", "REQUEST_CHANGES"}:
         verdicts.append(raw)
-if fence is not None or len(verdicts) != 1 or last_outside_fence != verdicts[0]:
+if fence is not None or len(verdicts) != 1 or last_line != verdicts[0]:
     raise SystemExit(10)
 print(verdicts[0])
 PY
@@ -354,6 +356,10 @@ case "$VERB" in
     fi
     [ "$(field "$REVIEW_STATE" status)" = PENDING ] && [ -f "$CANDIDATE" ] \
       || die 10 "REQUIRED_THREAD_RESERVED: no round is claimed; use another thread name for an advisory call, or begin a required round"
+    # abort returns the attempt before publishing ABORTED. Only a retry of
+    # abort can finish that transition; the claim cannot pay for a dispatch.
+    [ "$(field "$CANDIDATE" attempt)" = "$(field "$LOOP_STATE" attempts)" ] \
+      || die 10 "INVALID_CLAIM_STATE: attempt already returned; finish the interrupted abort"
     [ "$VERB" = header ] || [ ! -f "$STATE_DIR/$THREAD.last-result" ] \
       || die 10 "ROUND_COMPLETED: record the finished result first"
     base="$(field "$CANDIDATE" base_sha)"; head="$(field "$CANDIDATE" head)"; spec="$(field "$CANDIDATE" spec_path)"

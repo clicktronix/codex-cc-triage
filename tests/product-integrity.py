@@ -781,8 +781,37 @@ class ProductIntegrity(unittest.TestCase):
         claim = self.begin()
         loop = self.sd/'review.review-loop'
         loop.write_text(loop.read_text().replace('attempts=1\n', 'attempts=0\n'))
+        self.assertIn('finish the interrupted abort', self.dispatch().stderr)
+        self.assertFalse((self.root/'args').exists())
         self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', claim).stderr)
         self.assertIn('attempts=0\n', loop.read_text())
+        self.assertIn('attempt=1/', self.again().stdout)
+
+    def test_an_interrupted_renewal_preserves_the_authorized_attempt(self):
+        token = self.claim('--cap', '1')
+        self.assertIn('CAP_REACHED', self.launch_and_record(token, 'REQUEST_CHANGES').stderr)
+        self.shim('mv', 'case "$*" in *review.review-state) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+        self.assertEqual(self.gate('renew', 'review', '--by', 'owner').returncode, 7)
+        self.env['PATH'] = os.environ['PATH']
+        self.assertIn('attempt=1/1', self.again().stdout)
+
+    def test_pasted_findings_can_be_classified_without_a_diff(self):
+        prompt = 'Classify this finding against the code: subject.py:1 contradicts spec.md:1.'
+        result = self.cmd(['bash', SCRIPTS/'claude-thread.sh', 'dispatch', 'ask', 'classify'], prompt)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(prompt, (self.root/'prompt').read_text())
+        self.assertEqual(self.gate('check', 'classify').returncode, 10)
+
+    def test_verdict_must_follow_the_last_fence(self):
+        p = self.launch_and_record(self.claim(), 'APPROVE\n```text\nREQUEST_CHANGES\n```')
+        self.assertIn('NO_DECISION', p.stderr)
+        self.assertEqual(self.gate('check', 'review').returncode, 10)
+
+    def test_relative_project_dir_survives_nested_calls(self):
+        self.env['CODEX_CC_TRIAGE_PROJECT_DIR'] = 'subdir'
+        (self.repo/'subdir').mkdir()
+        self.approve()
+        self.assertEqual(self.gate('check', 'review').returncode, 0)
 
     def test_a_failed_approval_write_keeps_the_claim(self):
         claim = self.begin(); self.assertEqual(self.dispatch().returncode, 0)

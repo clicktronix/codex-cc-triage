@@ -123,6 +123,188 @@ class ProductIntegrity(unittest.TestCase):
             results.append((worker.returncode, out, err))
         return sorted(results)
 
+    def test_record_without_reply_leaves_the_claim_abortable(self):
+        token = self.claim('--cap', '1')
+        result = self.gate('record', 'review', 'foreground', token)
+        self.assertEqual(result.returncode, 11)
+        self.assertIn('NO_REPLY', result.stderr)
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', token).stderr)
+        self.assertIn('attempt=1/1', self.again().stdout)
+
+    def test_no_findings_refunds_once_per_set(self):
+        def reject():
+            return self.launch_and_record(self.claim('--cap', '1'), 'missing.py:1\nREQUEST_CHANGES')
+        self.assertIn('NO_FINDINGS', reject().stderr)
+        self.assertEqual(self.gate('check', 'review').returncode, 10)
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', self.claim()).stderr)
+        self.assertIn('CAP_REACHED', reject().stderr)
+        self.assertEqual(self.gate('renew', 'review', '--by', 'owner').returncode, 0)
+        self.assertIn('NO_FINDINGS', reject().stderr)
+
+    def test_record_retry_refunds_the_same_claim_only_once(self):
+        token = self.claim('--cap', '1')
+        self.env['FAKE_CLAUDE_RESULT'] = 'REQUEST_CHANGES'
+        self.assertEqual(self.dispatch().returncode, 0)
+        self.shim('mv', 'case "$*" in *review.review-state) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+        record = ('record', 'review', 'foreground', token)
+        self.assertEqual(self.gate(*record).returncode, 7)
+        self.env['PATH'] = os.environ['PATH']
+        self.assertIn('ROUND_COMPLETED', self.dispatch().stderr)
+        self.assertIn('NO_FINDINGS', self.gate(*record).stderr)
+        self.assertIn('attempt=1/1', self.again().stdout)
+
+    def test_stale_closing_preserves_the_pinned_contract(self):
+        self.launch_and_record(self.claim('--cap', '1'), 'subject.py:1 fix\nREQUEST_CHANGES')
+        self.commit('VALUE = 3\n')
+        token = self.claim('--closing')
+        self.prompt = self.gate('header', 'review').stdout + 'Check the fix.\n'
+        self.assertEqual(self.dispatch().returncode, 0)
+        candidate = self.sd/'review.candidate'
+        candidate.write_text(candidate.read_text().replace('cap=1\n', 'cap=\n'))
+        result = self.gate('record', 'review', 'foreground', token)
+        self.assertIn('STALE', result.stderr)
+        self.assertIn('CLOSING_REFUSED', self.again('--closing').stderr)
+        renewed = self.gate('renew', 'review', '--by', 'owner')
+        self.assertIn('attempts=0/1', renewed.stdout, renewed.stderr)
+
+    def test_closing_scope_skips_a_round_without_a_verdict(self):
+        self.launch_and_record(self.claim('--cap', '2'), 'subject.py:1 fix\nREQUEST_CHANGES')
+        self.commit('VALUE = 3\n')
+        self.launch_and_record(self.claim(), 'COMMENT')
+        head = self.commit('VALUE = 4\n')
+        begun = self.again('--closing')
+        self.assertIn('closing_of='+self.head, begun.stdout, begun.stderr)
+        header = self.gate('header', 'review').stdout
+        self.assertIn(f'CLOSING_ROUND: review fixes in {self.head}..{head}', header)
+        self.prompt = '\n'.join(header.splitlines()[:4]) + '\nReview.\n'
+        self.assertEqual(self.dispatch().returncode, 14)
+        token = re.search(r'claim=([a-f0-9]+)', begun.stdout)[1]
+        self.assertIn('CAP_REACHED', self.launch_and_record(token, 'COMMENT').stderr)
+        self.commit('VALUE = 5\n')
+        self.assertIn('already used', self.again('--closing').stderr)
+        self.assertNotIn('--closing', self.again().stderr)
+
+    def test_interrupted_integration_keeps_the_attempt_count(self):
+        self.approve()
+        self.merge_target()
+        merge = self.git('rev-parse', 'HEAD').stdout.strip()
+        target = self.git('rev-parse', 'HEAD^2').stdout.strip()
+        self.shim('mv', 'case "$*" in *review.candidate) exit 1 ;; esac\nexec /bin/mv "$@"\n')
+        self.assertEqual(self.again('--integration').returncode, 7)
+        self.env['PATH'] = os.environ['PATH']
+        self.assertIn('--integration on commit '+merge, self.again().stderr)
+        begun = self.again('--integration')
+        self.assertIn('attempt=1/3 integration_of='+self.head, begun.stdout, begun.stderr)
+        header = self.gate('header', 'review').stdout
+        self.assertIn(f'INTEGRATION_ROUND: review the merge of target {target} into {self.head}', header)
+        self.prompt = header.replace(target, self.base)
+        self.assertEqual(self.dispatch().returncode, 14)
+        self.prompt = header + 'Review.\n'
+        self.assertEqual(self.dispatch().returncode, 0)
+        (self.sd/'review.last-prompt').write_text(header.replace(target, self.base))
+        token = re.search(r'claim=([a-f0-9]+)', begun.stdout)[1]
+        self.assertIn('prompt_scope_mismatch', self.gate('record', 'review', 'foreground', token).stderr)
+
+    def test_unlocated_integration_gets_only_one_retry(self):
+        self.approve()
+        self.merge_target()
+        def reject():
+            return self.launch_and_record(self.claim('--integration'), 'REQUEST_CHANGES')
+        self.assertIn('NO_FINDINGS', reject().stderr)
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', self.claim('--integration')).stderr)
+        self.assertTrue(reject().stderr.startswith('codex-cc-triage: REQUEST_CHANGES:'))
+        self.assertIn('INTEGRATION_REFUSED', self.again('--integration').stderr)
+        self.assertIn('attempt=2/3', self.again().stdout)
+
+    def test_finding_locations_use_the_reviewed_trees(self):
+        file = self.repo/'План работ.md'
+        file.write_text('review me\n')
+        self.git('add', file.name)
+        self.git('commit', '-qm', 'track plan')
+        self.git('rm', 'subject.py')
+        self.git('commit', '-qm', 'remove subject')
+        (self.repo/'untracked').write_text('not reviewed\n')
+        reply = self.root/'reply'
+        cases = {
+            '`План работ.md:1`': 0, '`План работ.md`:1': 0, 'План работ.md:1': 10,
+            'subject.py:1': 0, f'{self.repo}/subject.py:1': 0, 'untracked:1': 10,
+            f'{self.repo}/untracked:1': 10, 'missing/subject.py:1': 10,
+            'https://example.invalid/subject.py:1': 10, 'spec.md:0': 10,
+        }
+        for citation, expected in cases.items():
+            with self.subTest(citation=citation):
+                reply.write_text(citation+' issue\nREQUEST_CHANGES\n')
+                result = self.cmd(['python3', SCRIPTS/'finding-location.py', reply, self.base, 'HEAD'])
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_closing_approval_only_covers_the_fix(self):
+        self.launch_and_record(self.claim('--cap', '1'), 'subject.py:1 fix\nREQUEST_CHANGES')
+        fix = self.commit('VALUE = 3\n')
+        reply = self.launch_and_record(self.claim('--closing'), 'APPROVE')
+        self.assertIn('head='+fix, reply.stdout, reply.stderr)
+        self.commit('VALUE = 4\n')
+        self.assertNotEqual(self.gate('check', 'review').returncode, 0)
+        self.assertIn('CLOSING_REFUSED', self.again('--closing').stderr)
+
+    def test_closing_only_for_new_fixes_and_only_once(self):
+        self.assertIn('CLOSING_REFUSED', self.again('--closing').stderr)
+        result = self.launch_and_record(self.claim('--cap', '1'), 'subject.py:1 fix\nREQUEST_CHANGES')
+        self.assertIn('CAP_REACHED', result.stderr)
+        self.assertIn('CLOSING_REFUSED', self.again('--closing').stderr)
+        self.commit('VALUE = 3\n')
+        token = self.claim('--closing')
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', token).stderr)
+        self.assertIn('CAP_REACHED', self.launch_and_record(self.claim('--closing'), 'REQUEST_CHANGES').stderr)
+        self.commit('VALUE = 4\n')
+        self.assertIn('CLOSING_REFUSED', self.again('--closing').stderr)
+
+    def merge_target(self, extra=False):
+        self.git('checkout', '-qb', 'target', self.base)
+        (self.repo/'other').write_text('target')
+        self.git('add', 'other'); self.git('commit', '-qm', 'advance')
+        self.git('checkout', '-q', 'main')
+        self.git('merge', '--no-commit', 'target')
+        if extra:
+            (self.repo/'subject.py').write_text('extra')
+        self.git('commit', '-qam', 'integrate')
+
+    def test_integration_rechecks_the_merge_after_last_approval(self):
+        self.assertEqual(self.launch_and_record(self.claim('--cap', '1'), 'APPROVE').returncode, 0)
+        self.merge_target()
+        self.assertNotEqual(self.gate('check', 'review').returncode, 0)
+        self.assertIn('CAP_REACHED', self.again().stderr)
+        self.assertIn('NO_FINDINGS', self.launch_and_record(self.claim('--integration'), 'REQUEST_CHANGES').stderr)
+        result = self.launch_and_record(self.claim('--integration'), 'APPROVE')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('head='+self.git('rev-parse', 'HEAD').stdout.strip(), result.stdout)
+        self.assertIn('attempts=1', (self.sd/'review.review-loop').read_text())
+
+    def test_conflict_resolution_and_interrupted_integration(self):
+        self.approve()
+        self.git('checkout', '-qb', 'target', self.base)
+        self.commit('VALUE = 9\n')
+        self.git('checkout', '-q', 'main')
+        self.assertEqual(self.cmd(['git', 'merge', '--no-commit', 'target']).returncode, 1)
+        merged = self.commit('VALUE = 10\n')
+        token = self.claim('--integration')
+        self.assertIn('ABORTED', self.gate('abort', 'review', 'timeout', token).stderr)
+        result = self.launch_and_record(self.claim('--integration'), 'APPROVE')
+        self.assertIn('head='+merged, result.stdout, result.stderr)
+
+    def test_integration_with_a_blocker_requires_a_normal_followup(self):
+        self.approve()
+        self.merge_target()
+        result = self.launch_and_record(self.claim('--integration'), 'other:1 fix\nREQUEST_CHANGES')
+        self.assertIn('REQUEST_CHANGES', result.stderr)
+        self.assertIn('INTEGRATION_REFUSED', self.again('--integration').stderr)
+        self.assertIn('attempt=2/3', self.again().stdout)
+
+    def test_integration_rejects_extra_edits(self):
+        self.approve()
+        self.merge_target(extra=True)
+        self.assertIn('INTEGRATION_REFUSED', self.again('--integration').stderr)
+        self.assertIn('attempt=2/3', self.again().stdout)
+
     def test_each_owner_renewal_grants_a_new_round_on_the_same_session(self):
         changes = 'subject.py:1 fix\nREQUEST_CHANGES'
         self.assertIn('CAP_REACHED', self.launch_and_record(self.claim('--cap', '1'), changes).stderr)
@@ -407,7 +589,10 @@ class ProductIntegrity(unittest.TestCase):
         self.assertEqual(self.dispatch().returncode,0)
         self.assertEqual(self.gate('record','review','foreground',claim).returncode,0)
         self.assertEqual(self.gate('check','review').returncode,0)
-        self.assertEqual((self.sd/'review.review-loop').read_bytes(),loop)
+        # Recording adds the reviewed commit without changing the restored contract or budget.
+        before = dict(line.split('=', 1) for line in loop.decode().splitlines())
+        after = dict(line.split('=', 1) for line in (self.sd/'review.review-loop').read_text().splitlines())
+        self.assertEqual(after, {**before, 'reviewed': self.head, 'timestamp': after['timestamp']})
 
     def test_cap_refusal_keeps_the_approval_until_the_candidate_changes(self):
         self.assertEqual(self.launch_and_record(self.claim('--cap', '1'), 'APPROVE').returncode, 0)
@@ -636,7 +821,7 @@ class ProductIntegrity(unittest.TestCase):
         self.assertIn('ABORTED', self.gate('abort', 'review', 'dispatch-failure', claim).stderr)
         self.assertEqual(self.gate('check', 'review').stdout, marker)
         self.commit('VALUE = 9\n')
-        self.assertEqual(self.launch_and_record(self.claim(), 'REQUEST_CHANGES').returncode, 10)
+        self.assertEqual(self.launch_and_record(self.claim(), 'subject.py:1 fix\nREQUEST_CHANGES').returncode, 10)
         self.git('switch', '-q', '--detach', self.head)
         self.assertEqual(self.gate('check', 'review').stdout, marker)
 
@@ -703,7 +888,7 @@ class ProductIntegrity(unittest.TestCase):
         for signum in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(signum=signum):
                 self.env.update(FAKE_CLAUDE_RESULT='APPROVE'); self.approve()
-                self.env.update(FAKE_CLAUDE_RESULT='REQUEST_CHANGES', FAKE_CLAUDE_SLEEP_SECONDS='3')
+                self.env.update(FAKE_CLAUDE_RESULT='subject.py:1 fix\nREQUEST_CHANGES', FAKE_CLAUDE_SLEEP_SECONDS='3')
                 claim = self.begin()
                 code, out, err, _ = self.signalled_dispatch(signum, group=False)
                 del self.env['FAKE_CLAUDE_SLEEP_SECONDS']
@@ -725,7 +910,7 @@ class ProductIntegrity(unittest.TestCase):
         self.assertEqual(self.launch_and_record(self.claim(), 'APPROVE').returncode, 0)
 
     def test_a_different_cap_is_answered_with_the_current_one(self):
-        self.launch_and_record(self.claim('--cap', '1'), 'REQUEST_CHANGES')
+        self.launch_and_record(self.claim('--cap', '1'), 'subject.py:1 fix\nREQUEST_CHANGES')
         self.assertEqual(self.gate('renew', 'review', '--by', 'user', '--rounds', '3').returncode, 0)
         refused = self.again('--cap', '1')
         self.assertEqual(refused.returncode, 10, refused.stdout)
@@ -765,7 +950,7 @@ class ProductIntegrity(unittest.TestCase):
             self.assertIn('cannot write state in', result.stderr)
 
     def test_begin_replaces_a_claim_that_was_never_published(self):
-        self.launch_and_record(self.claim(), 'REQUEST_CHANGES')
+        self.launch_and_record(self.claim(), 'subject.py:1 fix\nREQUEST_CHANGES')
         self.begin_output = self.again().stdout
         self.assertIn('attempt=2/7', self.begin_output)
         (self.sd/'review.claim-prep').write_bytes((self.sd/'review.candidate').read_bytes())
@@ -789,7 +974,7 @@ class ProductIntegrity(unittest.TestCase):
 
     def test_an_interrupted_renewal_preserves_the_authorized_attempt(self):
         token = self.claim('--cap', '1')
-        self.assertIn('CAP_REACHED', self.launch_and_record(token, 'REQUEST_CHANGES').stderr)
+        self.assertIn('CAP_REACHED', self.launch_and_record(token, 'subject.py:1 fix\nREQUEST_CHANGES').stderr)
         self.shim('mv', 'case "$*" in *review.review-state) exit 1 ;; esac\nexec /bin/mv "$@"\n')
         self.assertEqual(self.gate('renew', 'review', '--by', 'owner').returncode, 7)
         self.env['PATH'] = os.environ['PATH']

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Machine-readable required Claude review bound to one clean candidate.
 #
-# begin <thread> --base <ref> --spec <path> [--cap 1..7]
+# begin <thread> --base <ref> --spec <path> [--cap 1..7] [--closing|--integration]
 # mode|header <thread>
 # preflight <thread> <mode> <base-sha> <fingerprint>   (prompt on stdin)
 # record <thread> foreground <claim-token>
@@ -21,7 +21,7 @@ PYTHON_BIN="${CODEX_CC_TRIAGE_PYTHON_BIN:-python3}"
 
 die() { code="$1"; shift; echo "codex-cc-triage: $*" >&2; exit "$code"; }
 usage() {
-  die 2 "usage: review-state.sh begin <thread> --base <ref> --spec <path> [--cap 1..7] | mode|header <thread> | preflight <thread> <mode> <base-sha> <fingerprint> (prompt on stdin) | record <thread> foreground <claim-token> | abort <thread> <dispatch-failure|timeout|tool-failure> <claim-token> | check <thread> | renew <thread> --by <who> [--rounds 1..7] | reset <thread>"
+  die 2 "usage: review-state.sh begin <thread> --base <ref> --spec <path> [--cap 1..7] [--closing|--integration] | mode|header <thread> | preflight <thread> <mode> <base-sha> <fingerprint> (prompt on stdin) | record <thread> foreground <claim-token> | abort <thread> <dispatch-failure|timeout|tool-failure> <claim-token> | check <thread> | renew <thread> --by <who> [--rounds 1..7] | reset <thread>"
 }
 
 VERB="${1:-}"; THREAD="${2:-}"
@@ -232,26 +232,37 @@ if fence is not None or len(verdicts) != 1 or last_line != verdicts[0]:
 print(verdicts[0])
 PY
 }
+scope_header() { # base head spec
+  local kind parent target
+  kind="$(field "$CANDIDATE" kind)"
+  printf 'REQUIRED_REVIEW\nBASE_SHA: %s\nCANDIDATE_SHA: %s\nSPEC_PATH: %s\n' "$1" "$2" "$3"
+  [ -n "$kind" ] || return 0
+  parent="$(field "$CANDIDATE" from_head)"
+  [ -n "$parent" ] || return 1
+  case "$kind" in
+    closing) echo "CLOSING_ROUND: review fixes in $parent..$2 and affected callers." ;;
+    integration)
+      target="$(git rev-parse --verify "$2^2" 2>/dev/null)" || return 1
+      echo "INTEGRATION_ROUND: review the merge of target $target into $parent and every conflict resolution." ;;
+    *) return 1 ;;
+  esac
+}
 prompt_scope_exact() { # file or - for stdin; 0 exact, 1 mismatch, 2 unreadable
-  file="$1"; base="$2"; head="$3"; spec="$4"
-  "$PYTHON_BIN" - "$file" "$base" "$head" "$spec" 3<&0 <<'PY'
+  local expected
+  expected="$(scope_header "$2" "$3" "$4")" || return 1
+  "$PYTHON_BIN" - "$1" "$expected" 3<&0 <<'PY'
 import os
 import sys
 from pathlib import Path
 
-path, base, head, spec = sys.argv[1:]
+path, header = sys.argv[1:]
 try:
     with (os.fdopen(3, encoding="utf-8") if path == "-" else Path(path).open(encoding="utf-8")) as prompt:
         lines = prompt.read().split("\n")
 except (OSError, UnicodeError):
     raise SystemExit(2)
-expected = [
-    "REQUIRED_REVIEW",
-    f"BASE_SHA: {base}",
-    f"CANDIDATE_SHA: {head}",
-    f"SPEC_PATH: {spec}",
-]
-if lines[:4] != expected or any(lines.count(line) != 1 for line in expected):
+expected = header.split("\n")
+if lines[:len(expected)] != expected or any(lines.count(line) != 1 for line in expected):
     raise SystemExit(1)
 PY
 }
@@ -262,13 +273,41 @@ write_state() { # status verdict reason; the rest describes the candidate of the
     printf 'reason=%s\ntimestamp=%s\n' "$3" "$(timestamp)"
   } | atomic_write "${4:-$REVIEW_STATE}" || die 7 "cannot write review state"
 }
+# The allowance and its exceptions are published together. A replayed record
+# for the same claim must make exactly the same budget decision.
+read_contract() {
+  LOOP_BASE="$(field "$LOOP_STATE" base_sha)"
+  LOOP_SPEC="$(field "$LOOP_STATE" spec_path)"
+  LOOP_CAP="$(field "$LOOP_STATE" cap)"
+  ATTEMPTS="$(field "$LOOP_STATE" attempts)"
+  [ -n "$LOOP_BASE" ] && [ -n "$LOOP_SPEC" ] \
+    || die 7 "invalid required review loop contract"
+  case "$LOOP_CAP" in [1-7]) ;; *) die 7 "invalid required review loop cap" ;; esac
+  valid_decimal "$ATTEMPTS" 7 && [ "$ATTEMPTS" -le "$LOOP_CAP" ] || invalid_claim
+}
+read_set() {
+  REVIEWED="$(field "$LOOP_STATE" reviewed)"
+  CLOSED="$(field "$LOOP_STATE" closed)"
+  REFUND="$(field "$LOOP_STATE" refund)"
+  MERGE_RETRY="$(field "$LOOP_STATE" merge_retry)"
+}
 write_loop_state() { # base spec cap attempts [renewed_by]; renewed_by is carried over
   renewed_by="${5-$(field "$LOOP_STATE" renewed_by)}"
   {
     printf 'version=1\nbase_sha=%s\nspec_path=%s\ncap=%s\nattempts=%s\n' "$1" "$2" "$3" "$4"
+    if [ "$VERB" != renew ]; then
+      [ -z "$REVIEWED" ] || printf 'reviewed=%s\n' "$REVIEWED"
+      [ -z "$CLOSED" ] || printf 'closed=%s\n' "$CLOSED"
+      [ -z "$REFUND" ] || printf 'refund=%s\n' "$REFUND"
+      [ -z "$MERGE_RETRY" ] || printf 'merge_retry=%s\n' "$MERGE_RETRY"
+    fi
     [ -z "$renewed_by" ] || printf 'renewed_by=%s\n' "$renewed_by"
     printf 'timestamp=%s\n' "$(timestamp)"
   } | atomic_write "$LOOP_STATE" || die 7 "cannot write review loop"
+}
+no_findings() {
+  write_state NO_FINDINGS REQUEST_CHANGES missing_location
+  die 10 "NO_FINDINGS: REQUEST_CHANGES without a file:line. Repeat this round and ask for locations"
 }
 invalid_claim() { die 10 "INVALID_CLAIM_STATE: inspect saved state; follow claude-thread Recovery before resetting"; }
 # The spec path as Git tracks it, or nothing: docs/./plan.md and docs/plan.md are one spec.
@@ -300,7 +339,7 @@ publish_claim() {
   printf '%s\n' "$ROOT" | atomic_write "$STATE_DIR/$THREAD.worktree" || die 7 "cannot publish worktree"
   write_state PENDING NONE awaiting_verdict
   rm "$PREPARED" || die 7 "cannot finish claim publication"
-  echo "PENDING head=$HEAD_SHA tree=$TREE_SHA fingerprint=$FP claim=$CLAIM_TOKEN attempt=$ATTEMPT/$CAP"
+  echo "PENDING head=$HEAD_SHA tree=$TREE_SHA fingerprint=$FP claim=$CLAIM_TOKEN attempt=$ATTEMPT/$CAP${PARENT:+ ${KIND}_of=$PARENT}"
 }
 can_renew() {
   [ "$STATUS" != PENDING ] && valid_decimal "$ATTEMPTS" 7 && [ "$ATTEMPTS" -ge "$LOOP_CAP" ] \
@@ -340,10 +379,19 @@ if [ ! -d "$STATE_DIR" ]; then
   esac
 fi
 [ "$VERB" = header ] || acquire_review_lock
+incomplete_claim() {
+  local kind
+  kind="$(field "$PREPARED" kind)"
+  [ -n "$kind" ] || die 10 "CLAIM_INCOMPLETE: an interrupted begin left no claim; run begin again"
+  die 10 "CLAIM_INCOMPLETE: retry begin --$kind on commit $(field "$PREPARED" head) with the original base and spec"
+}
 if [ -f "$PREPARED" ]; then
-  case "$VERB" in begin|reset) ;; *) die 10 "CLAIM_INCOMPLETE: an interrupted begin left no claim; run begin again" ;; esac
+  case "$VERB" in begin|reset) ;; *) incomplete_claim ;; esac
 fi
 
+case "$VERB" in
+  begin|record|abort) read_set ;;
+esac
 case "$VERB" in
   header|preflight)
     if [ "$VERB" = header ]; then
@@ -356,16 +404,16 @@ case "$VERB" in
     fi
     [ "$(field "$REVIEW_STATE" status)" = PENDING ] && [ -f "$CANDIDATE" ] \
       || die 10 "REQUIRED_THREAD_RESERVED: no round is claimed; use another thread name for an advisory call, or begin a required round"
-    # abort returns the attempt before publishing ABORTED. Only a retry of
-    # abort can finish that transition; the claim cannot pay for a dispatch.
-    [ "$(field "$CANDIDATE" attempt)" = "$(field "$LOOP_STATE" attempts)" ] \
-      || die 10 "INVALID_CLAIM_STATE: attempt already returned; finish the interrupted abort"
     [ "$VERB" = header ] || [ ! -f "$STATE_DIR/$THREAD.last-result" ] \
       || die 10 "ROUND_COMPLETED: record the finished result first"
+    # abort returns the attempt before publishing ABORTED. Only a retry of
+    # abort can finish that transition; the claim cannot pay for a dispatch.
+    [ "$(field "$CANDIDATE" attempt)" = "$(field "$LOOP_STATE" attempts)" ] || [ -f "$STATE_DIR/$THREAD.last-result" ] \
+      || die 10 "INVALID_CLAIM_STATE: attempt already returned; finish the interrupted abort"
     base="$(field "$CANDIDATE" base_sha)"; head="$(field "$CANDIDATE" head)"; spec="$(field "$CANDIDATE" spec_path)"
     [ -n "$base" ] && [ -n "$head" ] && [ -n "$spec" ] || invalid_claim
     if [ "$VERB" = header ]; then
-      printf 'REQUIRED_REVIEW\nBASE_SHA: %s\nCANDIDATE_SHA: %s\nSPEC_PATH: %s\n' "$base" "$head" "$spec"
+      scope_header "$base" "$head" "$spec" || invalid_claim
       exit 0
     fi
     [ "$4" = "$base" ] && [ "$(head_sha)" = "$head" ] && [ "$5" = "$(field "$CANDIDATE" fingerprint)" ] \
@@ -381,9 +429,13 @@ case "$VERB" in
   begin)
     assert_no_live_dispatch
     shift 2; BASE_REF=""; SPEC_PATH=""; CAP=""
+    KIND=normal; PARENT=""
     BASE_SEEN=false; SPEC_SEEN=false; CAP_SEEN=false
     while [ "$#" -gt 0 ]; do
       case "$1" in
+        --closing|--integration)
+          [ "$KIND" = normal ] || usage
+          KIND="${1#--}"; shift ;;
         --base)
           [ "$#" -ge 2 ] || usage
           ! $BASE_SEEN || die 2 "duplicate --base"
@@ -431,13 +483,7 @@ case "$VERB" in
     [ "$STATUS" != PENDING ] || [ -f "$PREPARED" ] \
       || die 10 "PENDING: finish or abort the claimed review round before begin; its token is the claim_token line of $CANDIDATE"
     if [ -f "$LOOP_STATE" ]; then
-      LOOP_BASE="$(field "$LOOP_STATE" base_sha)"
-      LOOP_SPEC="$(field "$LOOP_STATE" spec_path)"
-      LOOP_CAP="$(field "$LOOP_STATE" cap)"
-      ATTEMPTS="$(field "$LOOP_STATE" attempts)"
-      [ -n "$LOOP_BASE" ] && [ -n "$LOOP_SPEC" ] \
-        || die 7 "invalid required review loop contract"
-      case "$LOOP_CAP" in [1-7]) ;; *) die 7 "invalid required review loop cap" ;; esac
+      read_contract
       [ "$LOOP_BASE" = "$BASE_SHA" ] \
         && [ "$(tracked_spec "$LOOP_SPEC")" = "$SPEC_PATH" ] \
         || die 10 "REVIEW_CONTRACT_CHANGED: restore the pinned base and spec; if the user agreed to change them, reset the thread with claude-thread.sh new $THREAD"
@@ -454,24 +500,63 @@ case "$VERB" in
       # An interrupted begin never showed its token to anyone: a new claim takes its attempt number.
       ATTEMPTS="$(field "$PREPARED" attempt)"
       valid_decimal "$ATTEMPTS" 7 && [ "$ATTEMPTS" -gt 0 ] || invalid_claim
-      ATTEMPTS=$((ATTEMPTS - 1))
+      if [ -z "$(field "$PREPARED" kind)" ]; then
+        ATTEMPTS=$((ATTEMPTS - 1))
+      else
+        [ "$KIND" = "$(field "$PREPARED" kind)" ] && [ "$HEAD_SHA" = "$(field "$PREPARED" head)" ] \
+          || incomplete_claim
+      fi
     fi
     valid_decimal "$ATTEMPTS" 7 || die 7 "invalid required review attempt state"
-    if [ "$ATTEMPTS" -ge "$CAP" ]; then
+    if [ "$KIND" = integration ]; then
+      PARENT="$(field "$APPROVED" head)"
+      # Only a technical interruption or the first missing location permits
+      # a retry on the same merge. Never reuse a rejected merge as approval.
+      case "$STATUS" in
+        APPROVED) ;;
+        ABORTED|NO_FINDINGS|PENDING)
+          [ "$(field "$CANDIDATE" kind)" = integration ] && [ "$(field "$CANDIDATE" head)" = "$HEAD_SHA" ] \
+            || die 10 "INTEGRATION_REFUSED: no integration to retry on this commit"
+          PARENT="$(field "$CANDIDATE" from_head)" ;;
+        *) die 10 "INTEGRATION_REFUSED: an approved first parent is required" ;;
+      esac
+      [ -n "$PARENT" ] || die 10 "INTEGRATION_REFUSED: no approved first parent"
+      "$PYTHON_BIN" "$SELF_DIR/check-integration.py" "$PARENT" "$HEAD_SHA" ||
+        die 10 "INTEGRATION_REFUSED: review the candidate in a normal round"
+      ATTEMPT="$ATTEMPTS"
+    elif [ "$KIND" = closing ]; then
+      [ "$ATTEMPTS" -eq "$CAP" ] || die 10 "CLOSING_REFUSED: normal rounds remain"
+      [ -z "$CLOSED" ] || die 10 "CLOSING_REFUSED: the closing round was already used"
+      [ -n "$REVIEWED" ] || die 10 "CLOSING_REFUSED: no prior verdict in this set"
+      [ "$REVIEWED" != "$HEAD_SHA" ] && git merge-base --is-ancestor "$REVIEWED" "$HEAD_SHA" \
+        || die 10 "CLOSING_REFUSED: commit fixes on top of $REVIEWED first"
+      PARENT="$REVIEWED"
+      ATTEMPT="$ATTEMPTS"
+    elif [ "$ATTEMPTS" -ge "$CAP" ]; then
       ! approval_covers "$HEAD_SHA" \
         || die 10 "CAP_REACHED: all $CAP attempt(s) are used and the recorded approval covers this commit; run check"
-      [ "$STATUS" = CAP_REACHED ] || [ ! -f "$CANDIDATE" ] || write_state CAP_REACHED NONE cap
-      die 10 "CAP_REACHED: no approval of this commit after $CAP attempt(s); more rounds need the user's authorization and renew"
+      # A cap probe must preserve eligibility for a merge or a retry.
+      case "$STATUS" in
+        APPROVED|NO_FINDINGS|ABORTED|CAP_REACHED) ;;
+        *) write_state CAP_REACHED NONE cap ;;
+      esac
+      die 10 "CAP_REACHED: no normal rounds remain. See Next round in required-review.md"
+    else
+      ATTEMPT=$((ATTEMPTS + 1))
     fi
-    ATTEMPT=$((ATTEMPTS + 1))
     CLAIMED_AT="$(date +%s 2>/dev/null)"
     case "$CLAIMED_AT" in ''|*[!0-9]*) die 7 "cannot timestamp required-review claim" ;; esac
     CLAIM_TOKEN="$(printf '%s\n' "$ROOT" "$THREAD" "$HEAD_SHA" "$FP" "$ATTEMPT" "$$" "$CLAIMED_AT" \
       | git hash-object --stdin 2>/dev/null)"
     [ -n "$CLAIM_TOKEN" ] || die 7 "cannot create required-review claim token"
-    printf 'version=1\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nattempt=%s\nclaim_token=%s\ntimestamp=%s\n' \
-      "$HEAD_SHA" "$TREE_SHA" "$FP" "$BASE_SHA" "$SPEC_PATH" "$CAP" "$ATTEMPT" "$CLAIM_TOKEN" \
-      "$(timestamp)" | atomic_write "$PREPARED" \
+    {
+      printf 'version=1\nhead=%s\ntree=%s\nfingerprint=%s\nbase_sha=%s\nspec_path=%s\ncap=%s\nattempt=%s\nclaim_token=%s\ntimestamp=%s\n' \
+        "$HEAD_SHA" "$TREE_SHA" "$FP" "$BASE_SHA" "$SPEC_PATH" "$CAP" "$ATTEMPT" "$CLAIM_TOKEN" \
+        "$(timestamp)"
+      if [ "$KIND" != normal ]; then
+        printf 'kind=%s\nfrom_head=%s\n' "$KIND" "$PARENT"
+      fi
+    } | atomic_write "$PREPARED" \
       || die 7 "cannot prepare claim"
     # Checked after the journal exists: of two first claims in parallel, each then sees the other.
     [ -f "$LOOP_STATE" ] || refuse_second_contract
@@ -491,20 +576,19 @@ case "$VERB" in
     C_BASE="$(field "$CANDIDATE" base_sha)"; C_SPEC="$(field "$CANDIDATE" spec_path)"
     C_CAP="$(field "$CANDIDATE" cap)"; ATTEMPT="$(field "$CANDIDATE" attempt)"
     # A runtime failure keeps the claim PENDING so the finished result can still be recorded.
-    VERDICT=""
-    if [ -f "$RESULT" ]; then
-      VERDICT="$(result_verdict)"; verdict_rc=$?
-      case "$verdict_rc:$VERDICT" in
-        0:APPROVE|0:REQUEST_CHANGES|10:) ;;
-        *) die 7 "Cannot read the saved verdict; restore the runtime and retry record on this claim" ;;
-      esac
-    fi
+    [ -f "$RESULT" ] || die 11 "NO_REPLY: no dispatch completed for this claim; retry the dispatch or abort the claim"
+    VERDICT="$(result_verdict)"; verdict_rc=$?
+    case "$verdict_rc:$VERDICT" in
+      0:APPROVE|0:REQUEST_CHANGES|10:) ;;
+      *) die 7 "Cannot read the saved verdict; restore the runtime and retry record on this claim" ;;
+    esac
+    # The loop owns the budget. A damaged claim must never overwrite it.
+    read_contract
     STALE_REASON=""
-    case "$C_CAP" in [1-7]) ;; *) STALE_REASON=malformed_cap ;; esac
-    if [ -n "$STALE_REASON" ]; then :
-    elif ! valid_decimal "$ATTEMPT" 7; then STALE_REASON=malformed_attempt
-    elif [ -z "$C_BASE" ] || [ -z "$C_SPEC" ]; then STALE_REASON=malformed_candidate_scope
-    elif [ ! -f "$PROMPT" ] || [ ! -f "$RESULT" ] || [ "$DISPATCH_FP" != "$C_FP" ]; then
+    if [ "$C_CAP" != "$LOOP_CAP" ]; then STALE_REASON=malformed_cap
+    elif [ "$C_BASE" != "$LOOP_BASE" ] || [ "$C_SPEC" != "$LOOP_SPEC" ]; then STALE_REASON=malformed_candidate_scope
+    elif [ "$ATTEMPT" != "$ATTEMPTS" ] && [ "$REFUND" != "$4" ]; then STALE_REASON=malformed_attempt
+    elif [ ! -f "$PROMPT" ] || [ "$DISPATCH_FP" != "$C_FP" ]; then
       STALE_REASON=verdict_not_attributable_to_this_candidate
     elif [ "$(cat "$STATE_DIR/$THREAD.last-base" 2>/dev/null)" != "$C_BASE" ]; then
       STALE_REASON=dispatch_base_mismatch
@@ -516,9 +600,41 @@ case "$VERB" in
         *) die 7 "Cannot read the saved prompt; retry record on this claim" ;;
       esac
     fi
+    KIND="$(field "$CANDIDATE" kind)"
+    if [ "$KIND" = closing ]; then
+      CLOSED=true
+    fi
     if [ -n "$STALE_REASON" ]; then
+      [ "$KIND" != closing ] || write_loop_state "$LOOP_BASE" "$LOOP_SPEC" "$LOOP_CAP" "$ATTEMPTS"
       write_state STALE "${VERDICT:-NONE}" "$STALE_REASON"
       die 11 "STALE ($STALE_REASON): the result does not belong to this claim"
+    fi
+    # A replay after the refund was saved must not recalculate eligibility.
+    if [ "$VERDICT" = REQUEST_CHANGES ] && [ "$KIND" != closing ]; then
+      if [ "$REFUND" = "$4" ] || [ "$MERGE_RETRY" = "$C_HEAD:$4" ]; then
+        no_findings
+      fi
+      if { [ "$KIND" = integration ] && [ "${MERGE_RETRY%:*}" != "$C_HEAD" ]; } ||
+         { [ -z "$KIND" ] && [ -z "$REFUND" ]; }; then
+        "$PYTHON_BIN" "$SELF_DIR/finding-location.py" "$RESULT" "$C_BASE" "$C_HEAD"
+        case $? in
+          0) ;;
+          10)
+            if [ "$KIND" = integration ]; then
+              MERGE_RETRY="$C_HEAD:$4"
+            else
+              REFUND="$4"
+              ATTEMPTS=$((ATTEMPTS - 1))
+            fi
+            write_loop_state "$LOOP_BASE" "$LOOP_SPEC" "$LOOP_CAP" "$ATTEMPTS"
+            no_findings ;;
+          *) die 7 "cannot check finding locations; retry record" ;;
+        esac
+      fi
+    fi
+    if [ -n "$VERDICT" ] || [ "$KIND" = closing ]; then
+      [ -z "$VERDICT" ] || REVIEWED="$C_HEAD"
+      write_loop_state "$LOOP_BASE" "$LOOP_SPEC" "$LOOP_CAP" "$ATTEMPTS"
     fi
     case "$VERDICT" in
       APPROVE)
@@ -556,6 +672,10 @@ case "$VERB" in
       || die 10 "ROUND_COMPLETED: record the finished result instead of aborting its claim"
     ATTEMPT="$(field "$CANDIDATE" attempt)"; ATTEMPTS="$(field "$LOOP_STATE" attempts)"
     valid_decimal "$ATTEMPT" 7 && valid_decimal "$ATTEMPTS" 7 && [ "$ATTEMPT" -gt 0 ] || invalid_claim
+    if [ -n "$(field "$CANDIDATE" kind)" ]; then
+      write_state ABORTED NONE "$3"
+      die 10 "ABORTED: uncounted review released after $3"
+    fi
     # One less than the claim's attempt means an abort was interrupted after returning the round.
     [ "$ATTEMPTS" -eq "$ATTEMPT" ] || [ "$ATTEMPTS" -eq $((ATTEMPT - 1)) ] || invalid_claim
     write_loop_state "$(field "$LOOP_STATE" base_sha)" "$(field "$LOOP_STATE" spec_path)" \
@@ -582,10 +702,7 @@ case "$VERB" in
     assert_no_live_dispatch
     [ -f "$LOOP_STATE" ] || die 10 "INVALID_CLAIM_STATE: no review loop to renew"
     STATUS="$(field "$REVIEW_STATE" status)"
-    LOOP_BASE="$(field "$LOOP_STATE" base_sha)"; LOOP_SPEC="$(field "$LOOP_STATE" spec_path)"
-    LOOP_CAP="$(field "$LOOP_STATE" cap)"; ATTEMPTS="$(field "$LOOP_STATE" attempts)"
-    [ -n "$LOOP_BASE" ] && [ -n "$LOOP_SPEC" ] && case "$LOOP_CAP" in [1-7]) true ;; *) false ;; esac \
-      || die 7 "invalid required review loop contract"
+    read_contract
     can_renew \
       || die 10 "RENEW_REFUSED: renew needs a used-up cap and no approval of this candidate; the thread is ${STATUS:-without a status}"
     ROUNDS="${ROUNDS:-$LOOP_CAP}"

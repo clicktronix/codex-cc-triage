@@ -33,7 +33,7 @@ A persistent advisory call resumes the same Claude session. Ask a skill for `--o
 
 ## Required review and evidence
 
-A required review ties Claude's verdict to one clean commit, a pinned base and spec, and a limited number of rounds; more rounds need the user's authorization. Only a recorded approval of the exact commit produces `CODEX_CC_REQUIRED_REVIEW APPROVE`. A timeout, a response stopped by the dollar cap or an unresolved finding leaves delivery pending. See [the exact protocol](plugins/codex-cc-triage/skills/claude-review/references/required-review.md) and [recovery](plugins/codex-cc-triage/skills/claude-thread/SKILL.md#recovery).
+A required review ties Claude's verdict to one clean commit, a pinned base and spec, and a limited number of ordinary rounds. Only a recorded approval of the exact commit produces `CODEX_CC_REQUIRED_REVIEW APPROVE`. A timeout, a response stopped by the dollar cap or an unresolved finding leaves delivery pending. See [the exact protocol](plugins/codex-cc-triage/skills/claude-review/references/required-review.md) and [recovery](plugins/codex-cc-triage/skills/claude-thread/SKILL.md#recovery).
 
 ## Claude's access and state
 
@@ -60,21 +60,25 @@ Run `bash tests/run.sh` for the offline regression suite.
 
 ## Contract for callers
 
+**Breaking changes in 0.10.0.** Handle `NO_FINDINGS` before publishing a rejection. A missing reply now leaves the claim pending (`NO_REPLY`, exit 11). Pass the entire generated header, including the scope line for integration and closing rounds.
+
 Another tool can drive a required review through `plugins/codex-cc-triage/scripts/review-state.sh` without this plugin knowing it. These verbs, their exit codes, the marker line and the variable `CODEX_CC_TRIAGE_PROJECT_DIR`, which names the checkout when it is not the current directory, are a public contract.
 
 | Verb | Result |
 | --- | --- |
-| `begin <thread> --base <ref> --spec <path> [--cap 1..7]` | Claims a round: `PENDING head=<sha> tree=<sha> fingerprint=<sha256> claim=<token> attempt=<n>/<cap>`. Replaces a claim that an interrupted `begin` never published |
-| `header <thread>` | The four scope lines that open the review request |
-| `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval. Exit 11 has two meanings, named first on stderr: `APPROVAL_KEPT`, the approval is saved but the checkout is not the approved clean commit; `STALE`, the result does not belong to the claim and the round is used |
+| `begin <thread> --base <ref> --spec <path> [--cap 1..7] [--integration \| --closing]` | Claims a round: `PENDING head=<sha> tree=<sha> fingerprint=<sha256> claim=<token> attempt=<n>/<cap>`. Special rounds append `integration_of=<sha>` or `closing_of=<sha>` |
+| `header <thread>` | Four scope lines plus the merge parents or fix range on special rounds |
+| `record <thread> foreground <claim>` | Records the dispatched result; the marker on approval. Exit 11 names the reason. `APPROVAL_KEPT` preserves approval for a different checkout. `NO_REPLY` keeps the claim pending for retry or abort. `STALE` consumes a round because the reply cannot be attributed to it |
 | `abort <thread> dispatch-failure\|timeout\|tool-failure <claim>` | Returns a round without a saved result; exits 10 with `ABORTED`. The reason is only recorded |
 | `check <thread>` | The marker, while the approval covers the clean `HEAD`, on any branch. Needs no write access. A thread keeps only its latest approval, and it stays valid until Claude answers again for the same commit |
 | `renew <thread> --by <who> [--rounds 1..7]` | Once the cap is used up and no approval covers `HEAD`, allows exactly `--rounds` more rounds on the same thread, the whole cap by default; a number above the cap raises the cap. Prints `RENEWED thread=<thread> attempts=<n>/<cap> authorized_by=<who>`, where `cap` minus `n` rounds remain |
 | `mode <thread>` | `required` or `advisory` |
 
+A target merge into the approved commit and one closing review of fixes after exhaustion can run outside the cap. The first rejection without a file and line returns an ordinary attempt once per set. See [rounds outside the cap](plugins/codex-cc-triage/skills/claude-review/references/required-review.md#rounds-outside-the-cap) for eligibility and retries.
+
 The request goes to `scripts/claude-thread.sh dispatch review <thread> <base>` on stdin and must start with the `header` lines.
 
-`review-state.sh` exit codes: 0 for `begin`, `header`, `mode`, `renew`, and `record` or `check` with the marker; 2 usage, including a base equal to the candidate; 7 state or runtime failure, with a pending claim kept for retry; 10 refused by the lifecycle (`PENDING`, `REQUEST_CHANGES`, `NO_DECISION`, `CAP_REACHED`, `CONTRACT_EXISTS`, `RENEW_REFUSED`, `NO_APPROVAL`, `INVALID_CLAIM_STATE` and similar, named on stderr); 11 `APPROVAL_KEPT` or `STALE`; 13 the candidate is not clean or the spec is untracked or a symlink; 14 the request does not start with the `header` lines.
+`review-state.sh` exit codes: 0 for `begin`, `header`, `mode`, `renew`, and `record` or `check` with the marker; 2 usage, including a base equal to the candidate; 7 state or runtime failure, with a pending claim kept for retry; 10 refused by the lifecycle (`PENDING`, `REQUEST_CHANGES`, `NO_FINDINGS`, `CLOSING_REFUSED`, `INTEGRATION_REFUSED`, `NO_DECISION`, `CAP_REACHED`, `CONTRACT_EXISTS`, `RENEW_REFUSED`, `NO_APPROVAL`, `INVALID_CLAIM_STATE` and similar, named on stderr); 11 `APPROVAL_KEPT`, `NO_REPLY` or `STALE`; 13 the candidate is not clean or the spec is untracked or a symlink; 14 the request does not start with the `header` lines.
 
 `dispatch` also exits 3 Claude failed, timed out or reached the dollar cap; 4 unusable output; 5 the repository changed during the call; 6 the thread does not fit the request; 8 the repository changed while the context was built; 9 a missing prerequisite. After 3, 4 or 5 no verdict is saved: dispatch again on the claim or abort it. A required answer refused with 5 or 7 is still printed.
 

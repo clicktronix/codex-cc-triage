@@ -95,13 +95,15 @@ begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1
 export FAKE_CLAUDE_BUDGET_ERROR=1
 dispatch APPROVE "$(required_prompt)" 2>/dev/null; budget_rc=$?
 unset FAKE_CLAUDE_BUDGET_ERROR
-record_required review-run-1 >/dev/null 2>&1; record_rc=$?
+record_msg="$(record_required review-run-1 2>&1)"; record_rc=$?
 reviewctl check review-run-1 >/dev/null 2>&1; check_rc=$?
 reviewctl begin review-run-1 --base "$BASE" --spec docs/spec.md --cap 1 >/dev/null 2>&1; cap_rc=$?
-if [ "$budget_rc" -eq 3 ] && [ "$record_rc" -ne 0 ] && [ "$check_rc" -ne 0 ] \
+if [ "$budget_rc" -eq 3 ] && [ "$record_rc" -eq 11 ] && [[ "$record_msg" == *NO_REPLY* ]] && [ "$check_rc" -ne 0 ] \
   && [ "$cap_rc" -eq 10 ] && [ -f "$STATE/review-run-1.id" ] \
-  && [ ! -f "$STATE/review-run-1.approved" ] && reason_is cap; then
-  ok "budget exhaustion retains identity without approval or renewing attempt cap"
+  && [ ! -f "$STATE/review-run-1.approved" ] && reason_is awaiting_verdict \
+  && grep -qxF "claim_token=$CLAIM" "$STATE/review-run-1.candidate" \
+  && grep -qxF attempts=1 "$STATE/review-run-1.review-loop"; then
+  ok "budget exhaustion keeps the claim pending without an approval or a new attempt"
 else
   bad "budget failure weakened required-review gate ($budget_rc/$record_rc/$check_rc/$cap_rc)"
 fi
@@ -152,7 +154,7 @@ fi
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 3
-dispatch REQUEST_CHANGES "$(required_prompt)"
+dispatch $'file.txt:1 fix\nREQUEST_CHANGES' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
 output="$(reviewctl begin review-run-1 --base "$BASE" --spec docs/spec.md --cap 2 2>&1)"; rc=$?
 if [ "$rc" -eq 10 ] && printf '%s' "$output" | grep -q REVIEW_CONTRACT_CHANGED; then
@@ -163,7 +165,7 @@ fi
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1
-dispatch REQUEST_CHANGES "$(required_prompt)"
+dispatch $'file.txt:1 fix\nREQUEST_CHANGES' "$(required_prompt)"
 dispatch APPROVE "$(required_prompt)" 2>/dev/null; second_rc=$?
 record_required review-run-1 >/dev/null 2>&1; rc=$?
 reviewctl check review-run-1 >/dev/null 2>&1; check_rc=$?
@@ -179,7 +181,7 @@ fi
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 2
-dispatch REQUEST_CHANGES "$(required_prompt)"
+dispatch $'file.txt:1 fix\nREQUEST_CHANGES' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
 first_claim="$CLAIM"
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 2
@@ -415,7 +417,7 @@ record_required review-run-1 >/dev/null 2>&1; rc=$?
 
 reset_review
 begin_required review-run-1 --base "$BASE" --spec docs/spec.md --cap 1
-dispatch REQUEST_CHANGES "$(required_prompt)"
+dispatch $'file.txt:1 fix\nREQUEST_CHANGES' "$(required_prompt)"
 record_required review-run-1 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 10 ] && ok "REQUEST_CHANGES at cap never approves" || bad "request changes approved (rc=$rc)"
 reviewctl check review-run-1 >/dev/null 2>&1; rc=$?

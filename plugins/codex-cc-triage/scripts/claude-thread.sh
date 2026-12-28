@@ -770,6 +770,7 @@ $prompt"
   if $required; then
     full_prompt="$full_prompt
 
+Give a path:line for each blocker. Put paths with spaces inside backticks. For missing work, cite the spec line that requires it.
 End with one line containing only APPROVE or REQUEST_CHANGES, without formatting. Write that line once."
   fi
 

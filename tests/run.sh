@@ -21,6 +21,8 @@ for script in \
 done
 
 python3 -m py_compile \
+  "$ROOT/plugins/codex-cc-triage/scripts/check-integration.py" \
+  "$ROOT/plugins/codex-cc-triage/scripts/finding-location.py" \
   "$ROOT/plugins/codex-cc-triage/scripts/repo_snapshot.py" \
   "$ROOT/plugins/codex-cc-triage/scripts/parse_claude_json.py" \
   "$ROOT/plugins/codex-cc-triage/scripts/run_with_timeout.py" \

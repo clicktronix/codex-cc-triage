@@ -42,7 +42,7 @@ Do not edit the candidate while the review runs. If dispatch fails, the claim st
 - Exit 3 after a timeout: raise `CODEX_CC_TRIAGE_TIMEOUT_SECONDS` first.
 - Exit 10 because a call is still running, or `ROUND_COMPLETED`: wait for the call if there is one, then record.
 - Exit 11: restore the claimed checkout and base first.
-- The same failure again: abort, report the failure and leave approval pending. If the Claude session cannot be resumed, follow [Recovery](../../claude-thread/SKILL.md#recovery) after the abort.
+- The same failure again: abort, report the failure and leave approval pending. If the Claude session cannot be resumed, follow [Recovery](../../claude-thread-new/SKILL.md#recovery) after the abort.
 
 `review-state.sh abort "<thread>" dispatch-failure "<claim>"` gives the round back and exits 10 with `ABORTED`.
 
@@ -72,4 +72,4 @@ Rounds stay on the same thread.
 - Refuted findings, or findings the user waived: put the evidence or the decision in the next request; the same commit is fine. If Claude repeats a refuted finding, give the user both positions and continue other work.
 - The user accepts the candidate without approval: report their decision and the missing approval, and spend no more rounds.
 - `CAP_REACHED`: validate any final findings and fix confirmed issues. Use the closing round if eligible. Otherwise report the missing approval once and continue safe work. Ask how many more rounds to allow, up to the agreed cap, unless already authorized. Mention that retries, closing and integration can add calls. Run `review-state.sh renew "<thread>" --by "<user>" --rounds <n>` once per authorization. Only raise the cap on explicit request (maximum seven).
-- `INVALID_CLAIM_STATE`: follow [Recovery](../../claude-thread/SKILL.md#recovery).
+- `INVALID_CLAIM_STATE`: follow [Recovery](../../claude-thread-new/SKILL.md#recovery).

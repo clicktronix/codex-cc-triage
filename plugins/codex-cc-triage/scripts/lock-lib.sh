@@ -28,7 +28,7 @@ codex_cc_lock_assert_single_link() {
 }
 
 # Every file one thread can own. The callers define die.
-CODEX_CC_THREAD_SUFFIXES="id mode base log worktree last-prompt last-result last-fingerprint last-base claim-prep candidate review-state review-loop approved failed last-error.json last-error.stderr last-stderr"
+CODEX_CC_THREAD_SUFFIXES="id mode base log topic worktree last-prompt last-result last-fingerprint last-base claim-prep candidate review-state review-loop approved failed last-error.json last-error.stderr last-stderr"
 
 assert_regular_or_missing() {
   local path="$1" label="$2"

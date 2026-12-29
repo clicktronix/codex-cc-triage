@@ -4,7 +4,7 @@ The owning agent chooses the question, runs verification and decides findings. I
 
 ## Request
 
-Send the question, relevant scope, available evidence and applicable rule paths. Claude has only Read, Glob and Grep, and only inside the checkout: run the tests, look up the sources and paste the relevant excerpts, including evidence kept elsewhere. Keep the request unbiased: do not seed the findings you suspect and do not cap how many Claude may report. Do not paste secrets or unrelated proprietary context.
+Send the question, relevant scope, available evidence and applicable rule paths. Claude has Read, Glob and Grep by default. Only an explicit user invocation of `claude-thread --write` may add Edit and Write for one message. Reject `--write` on any other skill. For evidence, run the tests, look up the sources and paste the relevant excerpts, including evidence kept elsewhere. Keep the request unbiased: do not seed the findings you suspect and do not cap how many Claude may report. Do not paste secrets or unrelated proprietary context.
 
 The default model is Sonnet with provider-default effort. Pass an authorized model or effort through `CODEX_CC_TRIAGE_MODEL` and `CODEX_CC_TRIAGE_EFFORT`. `CODEX_CC_TRIAGE_MAX_BUDGET_USD` caps each Claude process in dollars only when it is set.
 
@@ -22,12 +22,16 @@ In every recipe replace `<DELIMITER>` with a word you make up for this request a
 
 The driver needs outbound network access and writes state under the common Git directory. If the sandbox blocks either, request approval for the bridge commands; never recommend disabling the sandbox globally.
 
-Prefer the thread already identified in the current task. For a new one run `claude-thread.sh name ask|plan|review [task-label]`. Supply a distinct label for an integration branch, detached checkout, standalone context or unrelated task on the same branch.
+Use `--thread <name>` for an explicit thread. Otherwise prefer the thread identified in the task.
+To generate a name, run `claude-thread.sh name ask|plan|review [task-label]`. Pass `--topic <text>`
+as `CODEX_CC_TRIAGE_TOPIC` on the first dispatch to label the thread in listings. Use a distinct label on an integration branch, detached checkout, standalone context
+or unrelated task on the same branch.
 
 ## Dispatch
 
-- `--once` is for you, not the driver: make one call on the persistent thread. `--oneshot` asks for one answer without a saved thread: append it to the advisory dispatch.
-- Start a long call once and follow it through its process handle, or wait in the foreground. After an interrupted wait check `claude-thread.sh status "<thread>"` before a retry.
-- After a failure fix what the message names and use the same thread; it keeps its Claude session. A response stopped by the dollar cap is incomplete: the next call on the thread continues it. If the session must be replaced, tell the user why and follow [Recovery](../claude-thread/SKILL.md#recovery).
+- Map `--model` and `--effort` to the per-call variables above.
+- For plan and review, `--once` makes one persistent call. For ask, plan, review and thread, append `--oneshot` to the driver command for one call without saved state.
+- With `--background`, start the call once and follow its process handle. Keep required review in the foreground. After an interrupted wait check `claude-thread.sh status "<thread>"` before a retry.
+- After a failure fix what the message names and use the same thread; it keeps its Claude session. A response stopped by the dollar cap is incomplete: the next call on the thread continues it. If the session must be replaced, tell the user why and follow [Recovery](../claude-thread-new/SKILL.md#recovery).
 
 Return validated findings and the checks that support them. A reviewer can request evidence within the original task. Group genuine decisions for the user and continue the parts already requested.

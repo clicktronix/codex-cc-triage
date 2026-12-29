@@ -12,6 +12,8 @@ if [ "${1:-}" = "--help" ]; then
   for flag in \
     -p \
     --safe-mode \
+    --restricted \
+    --permission-prompts \
     --permission-mode \
     --tools \
     --strict-mcp-config \

@@ -112,7 +112,10 @@ def main() -> int:
         "claude-plan",
         "claude-reply",
         "claude-review",
-        "claude-second-opinion",
+        "claude-ask",
+        "claude-status",
+        "claude-thread-list",
+        "claude-thread-new",
         "claude-thread",
     }
     discovered: set[str] = set()
@@ -181,8 +184,8 @@ def main() -> int:
                 fail(f"{agent_file}: default prompt must use the plugin namespace")
                 failures += 1
             policy = metadata.get("policy", {})
-            if policy != {"allow_implicit_invocation": True}:
-                fail(f"{agent_file}: skill must be discoverable by the owning agent")
+            if policy != {"allow_implicit_invocation": name != "claude-thread"}:
+                fail(f"{agent_file}: only claude-thread requires explicit invocation")
                 failures += 1
 
     if discovered != expected:

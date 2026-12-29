@@ -309,7 +309,7 @@ no_findings() {
   write_state NO_FINDINGS REQUEST_CHANGES missing_location
   die 10 "NO_FINDINGS: REQUEST_CHANGES without a file:line. Repeat this round and ask for locations"
 }
-invalid_claim() { die 10 "INVALID_CLAIM_STATE: inspect saved state; follow claude-thread Recovery before resetting"; }
+invalid_claim() { die 10 "INVALID_CLAIM_STATE: inspect saved state; follow Recovery in claude-thread-new before resetting"; }
 # The spec path as Git tracks it, or nothing: docs/./plan.md and docs/plan.md are one spec.
 tracked_spec() { git --literal-pathspecs ls-files -z --error-unmatch -- "$1" 2>/dev/null | tr -d '\0'; }
 refuse_second_contract() { # The cap belongs to one line of commits on a base and spec, not to a thread name.

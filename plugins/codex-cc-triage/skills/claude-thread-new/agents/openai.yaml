@@ -1,0 +1,7 @@
+interface:
+  display_name: "Claude Thread New"
+  short_description: "Archive an idle thread for a fresh start"
+  default_prompt: "Use $codex-cc-triage:claude-thread-new to reset the named idle thread."
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,7 @@
+interface:
+  display_name: "Claude Status"
+  short_description: "Inspect Claude sessions and review state"
+  default_prompt: "Use $codex-cc-triage:claude-status to show my Claude review status."
+
+policy:
+  allow_implicit_invocation: true

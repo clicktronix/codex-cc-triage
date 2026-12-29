@@ -52,6 +52,47 @@ class AdvisoryRouting(unittest.TestCase):
     def state(self, cwd=None):
         return Path(self.call("--read-only", script=SCRIPTS / "state-dir.sh", cwd=cwd).stdout.strip())
 
+    def test_write_is_explicit_and_limited_to_one_named_message(self):
+        self.call("thread", "--write", "temporary", "--oneshot", prompt="edit")
+        self.assertIn("--no-session-persistence", self.args_log.read_text())
+        self.assertFalse(self.state().exists())
+        self.call("thread", "topic", prompt="inspect")
+        self.call("thread", "--write", "topic", prompt="edit", rc=9,
+                  env={**self.env, "FAKE_CLAUDE_MISSING_FLAG": "--restricted"})
+        self.args_log.write_text("")
+        result = self.call("thread", "--write", "topic", prompt="edit",
+                           env={**self.env, "FAKE_CLAUDE_MUTATE": "1", "FAKE_CLAUDE_PROJECT_DIR": str(self.repo)})
+        self.assertIn("inspect the diff", result.stderr)
+        args = self.args_log.read_text().splitlines()
+        for arg in ("--resume", "--restricted", "--strict-mcp-config", "--safe-mode"):
+            self.assertIn(arg, args)
+        for flag, value in (("--tools", "Read,Glob,Grep,Edit,Write"),
+                            ("--permission-mode", "acceptEdits"), ("--permission-prompts", "none")):
+            self.assertEqual(args[args.index(flag) + 1], value)
+        self.assertNotIn("read-only", self.prompt_log.read_text())
+        for command in (("thread", "topic"), ("reply", "topic"), ("dispatch", "ask", "topic")):
+            self.args_log.write_text("")
+            self.call(*command, prompt="inspect")
+            args = self.args_log.read_text().splitlines()
+            self.assertIn("--resume", args)
+            self.assertIn("dontAsk", args)
+            self.assertIn("Read,Glob,Grep", args)
+            self.assertNotIn("acceptEdits", args)
+            self.assertIn("read-only", self.prompt_log.read_text())
+
+    def test_write_refused_outside_named_conversations(self):
+        self.call("begin", "reserved", "--base", "HEAD^", "--spec", "spec.md",
+                  script=SCRIPTS / "review-state.sh")
+        self.call("dispatch", "plan", "planning", prompt="plan")
+        self.args_log.write_text("")
+        for name in ("reserved", "planning"):
+            self.call("thread", "--write", name, prompt="edit", rc=6)
+        for mode in ("ask", "plan", "review"):
+            self.call("dispatch", mode, "topic", "--write", prompt="edit", rc=2)
+        self.call("reply", "planning", "--write", prompt="edit", rc=2)
+        self.call("thread", "--write", "topic", prompt="REQUIRED_REVIEW", rc=2)
+        self.assertFalse(self.args_log.read_text())
+
     def test_oneshot_isolated_from_reserved_name_and_no_claude_session(self):
         self.call("begin", "topic", "--base", "HEAD^", "--spec", "spec.md",
                   script=SCRIPTS / "review-state.sh")
@@ -93,6 +134,8 @@ class AdvisoryRouting(unittest.TestCase):
         state_a, state_b = self.state(a), self.state(b)
         self.assertNotEqual(state_a, state_b)
         self.assertIn(str(self.tmp / "xdg"), str(state_a))
+        result = self.call("thread", "--write", "temporary", "--oneshot", cwd=a, prompt="edit")
+        self.assertIn("compare files", result.stderr)
         self.call("status", cwd=a)
         self.call("resolve", cwd=a, rc=6)
         self.assertFalse(state_a.exists())
@@ -218,9 +261,44 @@ class AdvisoryRouting(unittest.TestCase):
     def test_reset_names_a_thread_that_does_not_exist(self):
         self.assertIn("does not exist", self.call("new", "typo", rc=6).stderr)
 
+    def test_list_keeps_budget_limited_topic_and_flags_reserved_threads(self):
+        self.call("thread", "billing", prompt="question", rc=3,
+                  env={**self.env, "FAKE_CLAUDE_BUDGET_ERROR": "1", "CODEX_CC_TRIAGE_TOPIC": "Totals"})
+        self.assertIn("topic=Totals", self.call("list").stdout)
+        self.call("reply", "billing", prompt="continue")
+        self.assertIn("topic=Totals", self.call("list").stdout)
+        self.call("begin", "reserved", "--base", "HEAD^", "--spec", "spec.md",
+                  script=SCRIPTS / "review-state.sh")
+        row = next(line for line in self.call("list").stdout.splitlines() if line.startswith("reserved\t"))
+        self.assertIn("required=PENDING", row)
+        self.assertNotIn("approved=", row)
+
+    def test_named_thread_list_and_retirement(self):
+        self.assertFalse(self.call("list").stdout.strip())
+        self.assertFalse(self.state().exists())
+        self.call("list", "extra", rc=2)
+        self.call("thread", "design", prompt="initial",
+                  env={**self.env, "CODEX_CC_TRIAGE_TOPIC": "Billing\nrounding"})
+        self.call("thread", "design", prompt="follow up",
+                  env={**self.env, "CODEX_CC_TRIAGE_TOPIC": "another topic"})
+        self.assertIn("--resume", self.args_log.read_text())
+        calls = self.args_log.read_bytes()
+        summary = self.call("list").stdout
+        self.assertIn("design\tmode=ask", summary)
+        self.assertIn("topic=Billing rounding", summary)
+        self.assertEqual(len(summary.splitlines()), 1)
+        self.assertIn("rounds=2", summary)
+        self.assertNotIn("session=", summary)
+        self.assertNotIn("Archives:", summary)
+        self.assertIn("session=", self.call("status", "design").stdout)
+        self.call("new", "design")
+        self.assertFalse((self.state() / "design.topic").exists())
+        self.assertFalse(self.call("list").stdout.strip())
+        self.assertEqual(calls, self.args_log.read_bytes())
+
     def test_usage_lists_every_action(self):
         usage = self.call("unknown", rc=2).stderr
-        for action in ("name", "dispatch", "reply", "resolve", "status", "new"):
+        for action in ("name", "dispatch", "thread", "reply", "resolve", "list", "status", "new"):
             self.assertIn(action, usage)
 
     def test_reply_does_not_recreate_a_concurrently_reset_thread(self):

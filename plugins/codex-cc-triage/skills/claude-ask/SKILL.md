@@ -1,9 +1,9 @@
 ---
-name: claude-second-opinion
+name: claude-ask
 description: Ask Claude one bounded technical question on the user's request or when the owning workflow's review step requires it.
 ---
 
-# Claude Second Opinion
+# Claude Ask
 
 Read the relevant evidence and state the question and uncertainty. Follow the [ownership and dispatch rules](../references/ownership.md).
 

@@ -1,7 +1,7 @@
 {
   "name": "codex-cc-triage",
-  "version": "0.10.0",
-  "description": "Ask Claude Code for persistent, read-only technical, planning, and code-review second opinions from Codex.",
+  "version": "0.11.0",
+  "description": "Ask Claude Code for technical advice, plans and reviews. Delegate edits explicitly on a named thread.",
   "author": {
     "name": "Clicktronix",
     "url": "https://github.com/clicktronix"
@@ -19,13 +19,14 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Codex CC Triage",
-    "shortDescription": "Read-only Claude opinions",
-    "longDescription": "Ask Claude bounded questions, assess sources, debate designs, review diffs and revisit findings on the same thread. Required review ties the result to a clean Git candidate within a round limit.",
+    "shortDescription": "Claude reviews and threads",
+    "longDescription": "Ask Claude bounded questions, assess sources, debate designs, review diffs and revisit findings on the same thread. Only an explicit thread --write request enables edits for one message. Required review ties the result to a clean Git candidate within a round limit.",
     "developerName": "Clicktronix",
     "category": "Developer Tools",
     "capabilities": [
       "Interactive",
-      "Read"
+      "Read",
+      "Write"
     ],
     "websiteURL": "https://github.com/clicktronix/codex-cc-triage",
     "defaultPrompt": [

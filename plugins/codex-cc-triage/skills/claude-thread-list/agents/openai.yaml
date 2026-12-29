@@ -1,0 +1,7 @@
+interface:
+  display_name: "Claude Thread List"
+  short_description: "List Claude threads, modes and activity"
+  default_prompt: "Use $codex-cc-triage:claude-thread-list to list my threads."
+
+policy:
+  allow_implicit_invocation: true

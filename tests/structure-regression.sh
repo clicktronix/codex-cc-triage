@@ -31,7 +31,7 @@ echo "PASS hidden plan skill is rejected"
 
 cp "$ROOT/plugins/codex-cc-triage/skills/claude-plan/agents/openai.yaml" "$agent_file" || exit 1
 
-maintenance="$MUTANT/plugins/codex-cc-triage/skills/claude-thread/agents/openai.yaml"
+maintenance="$MUTANT/plugins/codex-cc-triage/skills/claude-thread-new/agents/openai.yaml"
 sed 's/allow_implicit_invocation: true/allow_implicit_invocation: false/' \
   "$maintenance" > "$maintenance.tmp" || exit 1
 mv "$maintenance.tmp" "$maintenance" || exit 1
@@ -41,7 +41,16 @@ if CODEX_CC_TRIAGE_REPO_ROOT="$MUTANT" \
   exit 1
 fi
 echo "PASS disabled autonomous maintenance mutation is rejected"
-cp "$ROOT/plugins/codex-cc-triage/skills/claude-thread/agents/openai.yaml" "$maintenance" || exit 1
+cp "$ROOT/plugins/codex-cc-triage/skills/claude-thread-new/agents/openai.yaml" "$maintenance" || exit 1
+
+thread="$MUTANT/plugins/codex-cc-triage/skills/claude-thread/agents/openai.yaml"
+sed 's/allow_implicit_invocation: false/allow_implicit_invocation: true/' "$thread" > "$thread.tmp" || exit 1
+mv "$thread.tmp" "$thread" || exit 1
+if CODEX_CC_TRIAGE_REPO_ROOT="$MUTANT" python3 "$ROOT/tests/validate_structure.py" >/dev/null 2>&1; then
+  echo "FAIL implicit thread dispatch was allowed" >&2
+  exit 1
+fi
+cp "$ROOT/plugins/codex-cc-triage/skills/claude-thread/agents/openai.yaml" "$thread" || exit 1
 
 # This plugin knows no other plugin; only the archive keeps historical mentions.
 foreign=(-rnE --exclude-dir=.git --exclude-dir=ARCHIVE --exclude-dir=__pycache__ --exclude=structure-regression.sh
